@@ -19,6 +19,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
@@ -212,6 +213,12 @@ Endpoint::Endpoint(net::Loop& loop, const std::string& local_host,
 {
     impl_->loop = &loop;
     impl_->life = loop.life();
+    /* Start the sequence somewhere random. A peer keeps the answer to a
+     * request keyed on (address, port, sequence) for a while to absorb
+     * retransmits (TS 29.274 7.6), so a new run that came up on an address a
+     * previous run just gave back, and counted from 1 again, was handed that
+     * run's cached Create Session Response instead of a session of its own. */
+    impl_->seq = std::random_device{}() & 0xFFFFFFu;
 
     net_addr a;
     if (net_addr_from(&a, local_host.empty() ? nullptr : local_host.c_str(),
