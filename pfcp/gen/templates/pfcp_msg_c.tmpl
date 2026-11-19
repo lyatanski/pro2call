@@ -1,0 +1,144 @@
+/* Generated at build time by pfcpgen from {{.Spec.Doc}} V{{.Spec.Release}} */
+
+#include "pfcp_msg.h"
+#include "endian.h"
+
+#include <string.h>
+
+/* ---- Shared helpers ---- */
+
+static void view_set(pfcp_view_t* v, const pfcp_ie_view_t* ie)
+{
+    v->data = ie->value;
+    v->len  = ie->len;
+}
+
+static void view_put(pfcp_wbuf_t* w, uint16_t type, pfcp_view_t v)
+{
+    if (v.data) pfcp_ie_put(w, type, v.data, v.len);
+}
+
+static int list_put(pfcp_wbuf_t* w, uint16_t type, const pfcp_view_t* v,
+                    uint16_t n)
+{
+    if (TASK_UNLIKELY(n > PFCP_MSG_MAX_REPEAT)) return PFCP_E_INVAL;
+    for (uint16_t i = 0; i < n; i++) view_put(w, type, v[i]);
+    return PFCP_OK;
+}
+
+static int list_add(pfcp_view_t* v, uint16_t* n, const pfcp_ie_view_t* ie)
+{
+    if (TASK_UNLIKELY(*n >= PFCP_MSG_MAX_REPEAT)) return PFCP_E_TOO_MANY;
+    view_set(&v[(*n)++], ie);
+    return PFCP_OK;
+}
+
+static int msg_hdr_put(pfcp_wbuf_t* w, uint8_t message_type, bool s,
+                       uint64_t seid, bool mp, uint8_t priority, bool fo,
+                       uint32_t sequence)
+{
+    const pfcp_hdr_t h = {
+        .version      = PFCP_VERSION,
+        .fo           = fo,
+        .mp           = mp,
+        .s            = s,
+        .message_type = message_type,
+        .seid         = seid,
+        .sequence     = sequence,
+        .priority     = priority,
+    };
+    const int rc = pfcp_hdr_encode(w->buf, w->cap, &h);
+    if (rc < 0) return rc;
+    w->off = (size_t)rc;
+    return PFCP_OK;
+}
+
+static int msg_hdr_parse(const uint8_t* buf, size_t len, uint8_t message_type,
+                         bool want_seid, pfcp_hdr_t* h)
+{
+    const int hlen = pfcp_hdr_decode(buf, len, h);
+    if (hlen < 0) return hlen;
+    if (TASK_UNLIKELY(h->message_type != message_type)) return PFCP_E_INVAL;
+    if (TASK_UNLIKELY(h->s != want_seid)) return PFCP_E_INVAL;
+    return hlen;
+}
+
+{{ range .Messages }}
+/* ---- {{.M.Name}} — §{{.M.Section}} ---- */
+
+int {{$.P}}_{{.Stem}}_encode(uint8_t* buf, size_t cap, const {{.CType}}* m)
+{
+    if (TASK_UNLIKELY(!buf || !m)) return PFCP_E_INVAL;
+{{- if .EncPre}}
+    if (TASK_UNLIKELY({{range $i, $e := .EncPre}}{{if $i}} || {{end}}{{$e}}{{end}}))
+        return PFCP_E_MISSING;
+{{- end}}
+
+    pfcp_wbuf_t w;
+    pfcp_wbuf_init(&w, buf, cap);
+
+    int rc = msg_hdr_put(&w, {{.MTEnum}}, {{if .NoSeid}}false, 0, false, 0{{else}}true, m->seid, m->mp, m->priority{{end}},
+                         m->fo, m->sequence);
+    if (rc) return rc;
+{{range .Flds}}{{include (printf "%s_enc_%s" .P .Kind) .}}
+{{end}}
+    rc = pfcp_hdr_finalize(&w, 0);
+    if (rc) return rc;
+    return (int)w.off;
+}
+
+int {{$.P}}_{{.Stem}}_decode(const uint8_t* buf, size_t len, {{.CType}}* out)
+{
+    if (TASK_UNLIKELY(!buf || !out)) return PFCP_E_INVAL;
+
+    pfcp_hdr_t h;
+    const int hlen =
+        msg_hdr_parse(buf, len, {{.MTEnum}}, {{if .NoSeid}}false{{else}}true{{end}}, &h);
+    if (hlen < 0) return hlen;
+
+    memset(out, 0, sizeof *out);
+    out->sequence = h.sequence;
+    out->fo       = h.fo;
+{{- if not .NoSeid}}
+    out->seid     = h.seid;
+    out->mp       = h.mp;
+    out->priority = h.priority;
+{{- end}}
+
+    pfcp_ie_iter_t it;
+    pfcp_ie_iter_init(&it, buf + hlen, (size_t)h.length + 4 - (size_t)hlen);
+
+    pfcp_ie_view_t ie;
+    while (pfcp_ie_iter_next(&it, &ie)) {
+        switch (ie.type) {
+{{- range .Flds}}{{$f := withvar . "out"}}
+        case {{$f.IEEnum}}:
+{{include (printf "%s_dec_%s" $f.P $f.Kind) $f}}
+            break;
+{{- end}}
+        default:
+            break;
+        }
+    }
+{{- if .DecMiss}}
+    if ({{.DecMiss}}) return PFCP_E_MISSING;
+{{- end}}
+    return (int)h.length + 4;
+}
+{{ end }}
+
+{{- /* ---- encode / decode blocks ---- */ -}}
+
+{{define "pfcp_enc_view"}}    view_put({{.W}}, {{.IEEnum}}, {{.V}}->{{.Field}});
+{{- end}}
+
+{{define "pfcp_enc_list"}}    rc = list_put({{.W}}, {{.IEEnum}}, {{.V}}->{{.Field}}, {{.V}}->n_{{.Field}});
+    if (rc) return rc;
+{{- end}}
+
+{{define "pfcp_dec_view"}}            view_set(&{{.V}}->{{.Field}}, &ie);
+{{- end}}
+
+{{define "pfcp_dec_list"}}            if (list_add({{.V}}->{{.Field}}, &{{.V}}->n_{{.Field}}, &ie))
+                return PFCP_E_TOO_MANY;
+{{- end}}

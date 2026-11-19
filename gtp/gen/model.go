@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	s3 "pro2call/gen/spec3gpp"
 )
 
 // Model is the fully resolved view of a Spec that templates render from.
@@ -97,7 +99,7 @@ func build(spec *Spec) (*Model, error) {
 	}
 	for _, ie := range spec.IEs {
 		if ie.CName == "" {
-			ie.CName = deriveCName(ie.Name)
+			ie.CName = s3.DeriveCName(ie.Name)
 		}
 		m.ies[ie.Name] = ie
 	}
@@ -161,7 +163,7 @@ func (m *Model) ieEnum(ie *IE) string {
 
 func (m *Model) mtEnum(msg *Message) string {
 	if m.P == "gtp1" {
-		return fmt.Sprintf("%s_MT_%s", m.U, deriveCName(msg.Name))
+		return fmt.Sprintf("%s_MT_%s", m.U, s3.DeriveCName(msg.Name))
 	}
 	return strconv.Itoa(int(msg.Type))
 }

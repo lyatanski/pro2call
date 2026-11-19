@@ -6,7 +6,8 @@
 #   u   GTP-U eBPF datapath, TS 29.281    (target gtpu)
 #
 # The v1/v2 message layers are generated at build time by gen/ (Go,
-# no module dependencies) from the checked-in spec docx
+# no external module dependencies; shares gen/spec3gpp with pfcp/gen)
+# from the checked-in spec docx
 #   cd gen && go run . -version 1 # TS 29.060
 #   cd gen && go run . -version 2 # TS 29.274
 find_program(GO_EXECUTABLE go REQUIRED)

@@ -55,8 +55,10 @@ Each control-plane module has the same three layers:
    encode/decode per message, mandatory-IE validation.
 
 The message layers are generated at build time by [`gen/`](gen), a
-small dependency-free Go program holding the curated message grammars
-(`gen/gtp1.go`, `gen/gtp2.go`) and the C templates (`gen/templates/`);
+small Go program that reads the message grammars from the pinned spec
+documents (`gen/29060-j00.docx`, `gen/29274-j00.docx`) through the shared
+[`gen/spec3gpp`](../gen/spec3gpp) package and renders the C templates
+(`gen/templates/`); it has no external module dependencies;
 the generated sources exist only in the build tree, so building gtp1/
 gtp2 requires a Go toolchain. Both v1 and v2 bind the
 shared zero-copy TLV codec / write buffer from `task/inc/tlv.h`

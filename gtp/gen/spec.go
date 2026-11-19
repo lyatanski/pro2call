@@ -1,18 +1,13 @@
 package main
 
-import (
-	"regexp"
-	"strings"
-)
+import s3 "pro2call/gen/spec3gpp"
 
-// Presence classes from the spec grammar tables. Only M changes
-// generated-code behaviour (an encode-time and decode-time mandatory
-// check); every other class maps to "optional", since the conditions
-// are prose the generator cannot evaluate.
+// Presence classes from the spec grammar tables (see s3.Presence). Only
+// M changes generated-code behaviour.
 const (
-	M = "M"
-	C = "C"
-	O = "O"
+	M = s3.M
+	C = s3.C
+	O = s3.O
 )
 
 // specData holds the extracted description of each protocol. The
@@ -66,49 +61,4 @@ type Row struct {
 	Presence string // M|C|O
 	Instance int    // gtp2; default 0
 	Comment  string
-}
-
-var nonIdent = regexp.MustCompile(`[^A-Za-z0-9]+`)
-
-// cStem joins a name's alphanumeric words with underscores, upper-cased:
-// "Serving Network" -> "SERVING_NETWORK", "F-TEID" -> "FTEID". A leading
-// digit is escaped so the result is a legal C identifier.
-func cStem(name string) string {
-	name = strings.ReplaceAll(name, "-", "") // F-TEID -> FTEID
-	var out []string
-	for _, p := range nonIdent.Split(name, -1) {
-		if p != "" {
-			out = append(out, strings.ToUpper(p))
-		}
-	}
-	s := strings.Join(out, "_")
-	if s != "" && s[0] >= '0' && s[0] <= '9' {
-		s = "_" + s // "3GPP..." -> "_3GPP..."
-	}
-	return s
-}
-
-// dropTrailingParen removes a trailing "(abbreviation)":
-// "Recovery (Restart Counter)" -> "Recovery". A mid-string parenthetical
-// like "H(e)NB ..." is left in place.
-func dropTrailingParen(s string) string {
-	s = strings.TrimSpace(s)
-	if strings.HasSuffix(s, ")") {
-		if i := strings.LastIndexByte(s, '('); i > 0 {
-			return strings.TrimSpace(s[:i])
-		}
-	}
-	return s
-}
-
-// deriveCName turns a spec IE/message name into an upper-snake C enum
-// stem: "Recovery (Restart Counter)" -> "RECOVERY".
-func deriveCName(name string) string { return cStem(dropTrailingParen(name)) }
-
-// deriveField is the lower-cased C struct field name for a grammar row,
-// taken from its descriptive name. Any remaining parentheses (e.g. the
-// "(e)" in "H(e)NB Local IP Address") become word separators.
-func deriveField(name string) string {
-	name = strings.NewReplacer("(", " ", ")", " ").Replace(dropTrailingParen(name))
-	return strings.ToLower(cStem(name))
 }

@@ -16,8 +16,8 @@ extern "C" {
  * fixed header can be described by a tlv_prof_t: field offsets and
  * sizes, whether the length field counts the header, byte order, and
  * inter-entry alignment. Profiles are provided for GTPv2-C IEs
- * (3GPP TS 29.274), Diameter AVPs (RFC 6733) and netlink attributes
- * (RFC 3549).
+ * (3GPP TS 29.274), PFCP IEs (3GPP TS 29.244), Diameter AVPs
+ * (RFC 6733) and netlink attributes (RFC 3549).
  *
  * Decode is zero-copy: the iterator yields (type, meta, length, value)
  * views over the caller's buffer, which must remain valid while views
@@ -70,6 +70,22 @@ typedef struct {
       .meta_off     = 3,     \
       .align        = 1,     \
       .len_incl_hdr = false, \
+      .big_endian   = true }
+
+/* PFCP IE (TS 29.244 §8.1.1): type(2) | length(2), big-endian, length
+ * excludes the 4-byte header, packed. No meta octet. Types 32768-65535
+ * are vendor-specific: the first 2 value bytes are the Enterprise ID,
+ * counted in the length (the PFCP layer reads it, as Diameter does its
+ * Vendor-ID). */
+#define TLV_PROF_PFCP              \
+    { .hdr_len      = 4,           \
+      .type_off     = 0,           \
+      .type_size    = 2,           \
+      .len_off      = 2,           \
+      .len_size     = 2,           \
+      .meta_off     = TLV_NO_META, \
+      .align        = 1,           \
+      .len_incl_hdr = false,       \
       .big_endian   = true }
 
 /* Diameter AVP (RFC 6733 §4.1): code(4) | flags(1) | length(3),

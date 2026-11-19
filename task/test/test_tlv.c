@@ -3,6 +3,7 @@
 #include <string.h>
 
 static const tlv_prof_t gtp2c    = TLV_PROF_GTP2C;
+static const tlv_prof_t pfcp     = TLV_PROF_PFCP;
 static const tlv_prof_t diameter = TLV_PROF_DIAMETER;
 static const tlv_prof_t netlink  = TLV_PROF_NETLINK;
 
@@ -94,6 +95,49 @@ spec ("tlv") {
             tlv_wbuf_t w;
             tlv_wbuf_init(&w, buf, sizeof buf);
             check(tlv_put(&w, &gtp2c, 82, 0, buf, 0x10000u) == TLV_E_INVAL);
+        }
+    }
+
+    context ("PFCP profile (2-byte type, packed, no meta)") {
+        it ("iterates entries with 16-bit types and no meta octet") {
+            const uint8_t buf[] = {
+                /* Recovery Time Stamp (96), length 4 */
+                0x00, 0x60, 0x00, 0x04, 0xE8, 0xB4, 0x10, 0x00,
+                /* vendor IE 32769, length 3: Enterprise ID 0x1234 + 1 byte */
+                0x80, 0x01, 0x00, 0x03, 0x12, 0x34, 0xAB
+            };
+            tlv_iter_t it;
+            tlv_iter_init(&it, &pfcp, buf, sizeof buf);
+
+            tlv_view_t v;
+            check(tlv_iter_next(&it, &v));
+            check(v.type == 96);
+            check(v.meta == 0);
+            check(v.len == 4);
+            check(v.value == buf + 4);
+
+            check(tlv_iter_next(&it, &v));
+            check(v.type == 32769);
+            check(v.len == 3);
+            check(v.value[0] == 0x12 && v.value[1] == 0x34);
+
+            check(!tlv_iter_next(&it, &v));
+        }
+
+        it ("writes a 16-bit type and backfills a grouped entry") {
+            uint8_t    buf[32];
+            tlv_wbuf_t w;
+            tlv_wbuf_init(&w, buf, sizeof buf);
+
+            const int h = tlv_begin(&w, &pfcp, 1, 0); /* Create PDR */
+            check(h >= 0);
+            check(tlv_put_u16(&w, &pfcp, 56, 0, 7) == TLV_OK); /* PDR ID */
+            check(tlv_end(&w, &pfcp, h) == TLV_OK);
+
+            const uint8_t expect[] = { 0x00, 0x01, 0x00, 0x06, 0x00, 0x38,
+                                       0x00, 0x02, 0x00, 0x07 };
+            check(w.off == sizeof expect);
+            check(memcmp(buf, expect, sizeof expect) == 0);
         }
     }
 

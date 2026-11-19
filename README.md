@@ -13,6 +13,8 @@ subdirectory; the deeper per-module READMEs carry the usage detail.
 | [`task/`](task) | Foundation library shared by every codec: generic zero-copy TLV codec, FSM engine, IP address pool with reuse, big-endian helpers, logging and test macros. |
 | [`net/`](net) | Transport layer — non-blocking UDP/TCP/SCTP sockets, epoll event loop with batched loop-driven output (`sendmmsg`), async DNS resolver, TLS/DTLS over OpenSSL. |
 | [`gtp/`](gtp) | GTP protocol family: GTPv1-C (`v1`), GTPv2-C (`v2`) and the GTP-U eBPF datapath (`u`). See [`gtp/README.md`](gtp/README.md). |
+| [`pfcp/`](pfcp) | PFCP codec (Sx / N4 / N4mb): header and IE layer over the shared TLV codec, plus a typed message layer generated from the spec. See [`pfcp/README.md`](pfcp/README.md). |
+| [`gen/`](gen) | Go packages shared by the code generators: [`gen/spec3gpp`](gen/spec3gpp) fetches a 3GPP spec's Word source and reads its captioned tables (used by `gtp/gen` and `pfcp/gen`). |
 | [`diam/`](diam) | Diameter base codec plus a generated dictionary for the 3GPP Cx / Gx / Rx / Ro / Rf interfaces, and the RFC 6733 session state machines. |
 | [`sip/`](sip) | SIP message codec — zero-copy parse, buffer-writing encode, enum-resolved methods and headers — plus the RFC 3261 transaction state machines. |
 | [`sdp/`](sdp) | SDP session-description codec — zero-copy single-pass parse, enum-resolved attributes. |
@@ -35,6 +37,9 @@ subdirectory; the deeper per-module READMEs carry the usage detail.
 - 3GPP TS 29.060 — GTPv1-C, 2G/3G control plane (`gtp/v1`).
 - 3GPP TS 29.274 — GTPv2-C, EPC control plane (`gtp/v2`).
 - 3GPP TS 29.281 — GTP-U, user-plane tunnelling (`gtp/u`).
+
+### pfcp
+- 3GPP TS 29.244 — PFCP, control/user plane interface (Sxa, Sxb, Sxc, N4, N4mb).
 
 ### diam
 - RFC 6733 — Diameter base protocol.
@@ -93,7 +98,7 @@ cmake -B build && cmake --build build
 ctest --test-dir build
 ```
 
-The generated codec layers (`gtp/gen`, `diam/gen`) are produced at build
+The generated codec layers (`gtp/gen`, `pfcp/gen`, `diam/gen`) are produced at build
 time from the specifications pinned beside them and exist only in the
 build tree, so a build needs a Go toolchain; the SWIG bindings and the
 GTP-U eBPF datapath are auto-detected and skipped cleanly when their
