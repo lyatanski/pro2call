@@ -7,6 +7,7 @@
 #   sdp,   sdpxx,   swig/sdp.i,   SDP codec (offer/answer)
 #   sms,   smsxx,   swig/sms.i,   SMS codec (TPDU + RP layer)
 #   diam,  diamxx,  swig/diam.i,  Diameter stack
+#   pfcp,  pfcpxx,  swig/pfcp.i,  PFCP codec (N4 / Sx)
 #   rtp,   rtpxx,   swig/rtp.i,   RTP/RTCP media session
 #   net,   netxx,   swig/net.i,   event loop + UDP socket
 #   json,  jsonxx,  swig/json.i,  JSON codec (SBI bodies, config)
@@ -33,7 +34,7 @@ include(UseSWIG)
 
 # Everything linked into an extension module must be PIC. Applied here so
 # the C libraries pay for it only when bindings build.
-foreach(dep task net gtp2 gtpu xfrm rtnl sip sdp sms json diam rtp)
+foreach(dep task net gtp2 gtpu xfrm rtnl sip sdp sms json diam pfcp rtp)
     set_target_properties(${dep} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endforeach()
 
@@ -357,9 +358,53 @@ if(NOT MSVC)
     target_compile_options(diam_lua PRIVATE -w)   # generated wrapper code
 endif()
 
+# --- pfcp (pfcpxx facade)
+# The N4/Sx codec: the C header + IE layer, the typed IE values and the
+# generated message/IE constants. Nothing but the codec behind it — no
+# loop, no socket; scripts carry the bytes over net.UdpSocket.
+add_library(pfcpxx STATIC cxx/src/pfcp.cpp)
+target_include_directories(pfcpxx PUBLIC cxx/inc)
+target_link_libraries(pfcpxx PUBLIC pfcp)
+set_target_properties(pfcpxx PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+set_property(SOURCE swig/pfcp.i PROPERTY CPLUSPLUS ON)
+set_property(SOURCE swig/pfcp.i PROPERTY USE_TARGET_INCLUDE_DIRECTORIES ON)
+# pfcp.i %includes the two hand-written C headers and the generated
+# pfcp_msg.h for their constants; list them or a change there rebuilds
+# the C library without re-running SWIG, leaving the Lua constant table
+# stale.
+set_property(SOURCE swig/pfcp.i PROPERTY DEPENDS
+    swig/common.i cxx/inc/pfcpxx.hpp
+    ${CMAKE_SOURCE_DIR}/pfcp/inc/pfcp.h
+    ${CMAKE_SOURCE_DIR}/pfcp/inc/pfcp_ie.h
+    ${CMAKE_BINARY_DIR}/pfcp/gen/inc/pfcp_msg.h)
+# The CMake target is pfcp_lua because `pfcp` is the C library; the
+# loadable module is still pfcp.so for `require("pfcp")`.
+swig_add_library(pfcp_lua
+    TYPE MODULE
+    LANGUAGE lua
+    OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/lua
+    SOURCES swig/pfcp.i)
+set_target_properties(pfcp_lua PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME pfcp
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lua)
+target_include_directories(pfcp_lua PRIVATE ${LUA_INCLUDE_DIR})
+target_link_libraries(pfcp_lua PRIVATE pfcpxx ${LUA_LIBRARIES})
+# pfcp_msg.h is generated into the pfcp build tree; make the SWIG step
+# wait for it (see the same block for diam_lua).
+if(TARGET pfcp_lua_swig_compilation)
+    add_dependencies(pfcp_lua_swig_compilation pfcp)
+else()
+    add_dependencies(pfcp_lua pfcp)
+endif()
+if(NOT MSVC)
+    target_compile_options(pfcp_lua PRIVATE -w)   # generated wrapper code
+endif()
+
 # SWIG wrapper code is generated; keep clang-tidy (ENABLE_CLANG_TIDY)
 # off those targets. The facade libraries above stay covered.
-foreach(mod gtp_lua ipsec sip_lua sdp_lua sms_lua json_lua diam_lua rtp_lua net_lua)
+foreach(mod gtp_lua ipsec sip_lua sdp_lua sms_lua json_lua diam_lua pfcp_lua rtp_lua net_lua)
     set_target_properties(${mod} PROPERTIES C_CLANG_TIDY "" CXX_CLANG_TIDY "")
 endforeach()
 
@@ -388,6 +433,14 @@ if(BUILD_TESTING AND Lua_FOUND AND LUA_INTERPRETER)
              COMMAND ${LUA_INTERPRETER}
                      ${CMAKE_CURRENT_SOURCE_DIR}/test/test_diam_bindings.lua)
     set_tests_properties(bindings_lua_diam PROPERTIES
+        ENVIRONMENT "LUA_CPATH=${CMAKE_CURRENT_BINARY_DIR}/lua/?.so")
+
+    # Also loads gtp and diam into the same interpreter: pfcp's Ie,
+    # Fteid, Msg and Builder share their names with those modules' types.
+    add_test(NAME bindings_lua_pfcp
+             COMMAND ${LUA_INTERPRETER}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/test/test_pfcp_bindings.lua)
+    set_tests_properties(bindings_lua_pfcp PROPERTIES
         ENVIRONMENT "LUA_CPATH=${CMAKE_CURRENT_BINARY_DIR}/lua/?.so")
 
     add_test(NAME bindings_lua_net

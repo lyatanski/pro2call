@@ -22,9 +22,8 @@
 #endif
 
 /* Datapath tests: crafted frames through the TC programs via
- * BPF_PROG_TEST_RUN (§13.7 baseline correctness). Needs CAP_BPF +
- * CAP_NET_ADMIN; every test skips cleanly without them (§13.2
- * capability fallback).
+ * BPF_PROG_TEST_RUN (baseline correctness). Needs CAP_BPF +
+ * CAP_NET_ADMIN; every test skips cleanly without them.
  *
  * Topology under test (we are the eNB side):
  *   outer  198.51.100.1 (us) <-> 198.51.100.2 / 2001:db8::2 (peer)

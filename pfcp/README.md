@@ -97,3 +97,12 @@ pfcp_fteid_t f;
 if (pfcp_dec_fteid(pdi_fteid, &f) == PFCP_OK && f.ch)
     /* the UP function allocates; f.chid / f.choose_id share it */;
 ```
+
+## Lua
+
+The `pfcp` Lua module (`bindings/swig/pfcp.i`, target `pfcp_lua`) wraps
+both layers for scripts: `pfcp.parse()` and a fluent `pfcp.Builder`,
+value-type IEs with on-demand `:group()`/`:child()`, the typed values
+above with literal addresses, and every `PFCP_*` constant with the
+prefix stripped (`pfcp.IE_CREATE_PDR`). See
+[`bindings/test/test_pfcp_bindings.lua`](../bindings/test/test_pfcp_bindings.lua).

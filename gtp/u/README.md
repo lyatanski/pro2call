@@ -115,7 +115,7 @@ decap(encap(pkt)) round trip — and skips cleanly without privileges:
 sudo ./build/gtpu/test/test_gtpu_bpf
 ```
 
-## Deviations from PLAN.md worth knowing
+## Limitations worth knowing
 
 - Outer IPv4 packets with IP options and outer IPv6 with extension
   headers fall through to the stack (verifier-bounded parsing).

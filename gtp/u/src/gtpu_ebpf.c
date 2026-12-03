@@ -48,7 +48,7 @@
 struct gtpu_ebpf {
     struct gtpu_kern_bpf* skel;
     struct ring_buffer*   rb;
-    pthread_mutex_t       lock; /* §13.6: rx+tx map writes atomic */
+    pthread_mutex_t       lock; /* rx+tx map writes atomic */
 
     bool     rx_attached, tx_attached;
     bool     tx_ingress; /* anchor mode: encap sits on ingress */
@@ -60,7 +60,7 @@ struct gtpu_ebpf {
     void*           cb_ctx;
 };
 
-/* ---- Capability check (§13.2) ---- */
+/* ---- Capability check ---- */
 
 static bool cap_effective(int cap)
 {
@@ -124,7 +124,7 @@ int gtpu_ebpf_open(gtpu_ebpf_t** out, const gtpu_ebpf_cfg_t* cfg)
     pthread_mutex_init(&g->lock, NULL);
 
     /* libbpf's default logger already dumps the full verifier log to
-     * stderr when a program is rejected (§13.2). */
+     * stderr when a program is rejected. */
     g->skel = gtpu_kern_bpf__open();
     if (!g->skel) {
         free(g);
@@ -137,7 +137,7 @@ int gtpu_ebpf_open(gtpu_ebpf_t** out, const gtpu_ebpf_cfg_t* cfg)
     bpf_map__set_max_entries(g->skel->maps.teid_tx6_map, bearers);
 
     /* Pinning makes maps outlive the process: reloads and upgrades
-     * keep forwarding state (§13.5). libbpf reuses a compatible pinned
+     * keep forwarding state. libbpf reuses a compatible pinned
      * map and fails the load on layout mismatch. */
     const char* dir = cfg->pin_dir ? cfg->pin_dir : GTPU_PIN_DIR;
     if (dir[0]) {
@@ -155,7 +155,7 @@ int gtpu_ebpf_open(gtpu_ebpf_t** out, const gtpu_ebpf_cfg_t* cfg)
         return -rc == EACCES ? GTPU_E_VERIFIER : err_sys(rc);
     }
 
-    /* ABI check before anything can attach (§13.5): a previous loader
+    /* ABI check before anything can attach: a previous loader
      * instance left its version in the pinned config map. */
     int                cfg_fd = bpf_map__fd(g->skel->maps.gtpu_config_map);
     uint32_t           key    = 0;
@@ -185,7 +185,7 @@ int gtpu_ebpf_open(gtpu_ebpf_t** out, const gtpu_ebpf_cfg_t* cfg)
     return GTPU_OK;
 }
 
-/* ---- TC attach/detach (§13.3, §13.4) ---- */
+/* ---- TC attach/detach ---- */
 
 /* *priority in: the filter priority to ask for (0 = the kernel picks);
  * out: the one it got. */
@@ -316,7 +316,7 @@ void gtpu_ebpf_close(gtpu_ebpf_t* g)
     free(g);
 }
 
-/* ---- Forwarding table (§13.6) ---- */
+/* ---- Forwarding table ---- */
 
 static int tun_check(const gtpu_tunnel_t* t)
 {
@@ -413,7 +413,7 @@ int gtpu_teid_add(gtpu_ebpf_t* g, const gtpu_tunnel_t* t)
 }
 
 /* BPF_EXIST so an update cannot resurrect an entry a concurrent delete
- * just removed (§13.6). */
+ * just removed. */
 int gtpu_teid_update(gtpu_ebpf_t* g, const gtpu_tunnel_t* t)
 {
     if (!g) return GTPU_E_INVAL;

@@ -3,7 +3,7 @@
 SWIG bindings for the C libraries. The GTP stack (`gtp`) is exposed as
 both a Python and a Lua module; the IPsec/XFRM (`ipsec`), SIP codec
 (`sip`), SDP codec (`sdp`), SMS codec (`sms`), JSON codec (`json`),
-Diameter codec (`diam`),
+Diameter codec (`diam`), PFCP codec (`pfcp`),
 RTP session (`rtp`) and transport layer (`net`) modules are Lua. Each is the same two-layer pattern; the GTP module described below
 is the most involved:
 
@@ -28,7 +28,7 @@ What it covers:
 | GTPv2-C session workflow | `Loop`, `Endpoint`, `Session`, `EndpointHandler` |
 | Typed messages (TS 29.274 §7.2) | `CreateSessionRequest/Response`, `ModifyBearerRequest/Response`, `DeleteSessionRequest/Response` |
 | Any other GTPv2-C message | `RawMessage` + `Ie` trees (grouped IEs included) |
-| GTP-U eBPF datapath (gtp/u) | `UserPlane`, `Tunnel`, `TrafficFilter` |
+| GTP-U eBPF datapath (gtp/u) | `UserPlane`, `Tunnel`, `TrafficFilter`, `RxEntry` (split-direction entries for a UPF) |
 | Script transport | `UdpSocket` (thin synchronous UDP over the loop machinery) |
 | Wire helpers | `bcd_encode/decode`, `apn_encode/decode` |
 | Constants | all `GTP2_MT_*`, `GTP2_IE_*`, `GTP2_CAUSE_*`, `GTP2_RAT_*`, `GTP2_IF_*`, `GTP2_PDN_*` |
@@ -48,7 +48,8 @@ lua -e 'print(require("gtp").GTPC_PORT)'
 
 `ctest` runs the binding suites — `test/test_bindings.py` and the Lua
 `test_gtp_bindings.lua` / `test_sip_bindings.lua` /
-`test_diam_bindings.lua` / `test_sdp_bindings.lua` /
+`test_diam_bindings.lua` / `test_pfcp_bindings.lua` /
+`test_sdp_bindings.lua` /
 `test_sms_bindings.lua` / `test_json_bindings.lua` /
 `test_rtp_bindings.lua` /
 `test_net_bindings.lua` / `test_bindings.lua` (ipsec) — along with the C
@@ -732,6 +733,19 @@ All in Lua; run each with `LUA_CPATH=<build>/bindings/lua/?.so lua …`.
   carried. With no `$GX_PCRF` the Gx interface stays down and a local
   default policy is used, so it runs standalone against
   [`examples/ims_test_s5.lua`](examples/ims_test_s5.lua).
+- [`examples/upf_stub.lua`](examples/upf_stub.lua) — a UPF / PGW-U stub:
+  the user-plane side of PFCP (N4 / Sxb), standing in for the open5gs UPF
+  under an SMF or PGW-C. **PFCP** on a `net.UdpSocket` with the `pfcp`
+  codec (associations either way — `--smf` sets one up from this side —,
+  Session Establishment / Modification / Deletion, a retransmission cache,
+  Follow On bundles) and the **eBPF GTP-U** datapath in its anchor form
+  (`attach_anchor`): each PDR + FAR becomes a split-direction entry —
+  `set_rx` with in-kernel FIB routing for an uplink F-TEID, `set_tx` /
+  `set_filter_tx` for downlink to the UE address, a `drop` entry for a FAR
+  that drops or buffers — diffed against what is installed, so a
+  modification never opens a forwarding gap. F-TEID CHOOSE is supported.
+  Run it as `lua upf_stub.lua --n3 eth0 --smf smf`; without CAP_BPF it
+  answers PFCP only.
 - [`examples/ipsmgw.lua`](examples/ipsmgw.lua) — an IP-SM-GW: the
   application server that bridges IMS SIP MESSAGE traffic (TS 24.341) to
   a service centre over Diameter SGd (TS 29.338). Two roles on one

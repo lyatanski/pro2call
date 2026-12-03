@@ -284,5 +284,20 @@ do
     check(recovery == 42, "echo answered with recovery counter")
 end
 
+-- split-direction datapath API (UPF side) --------------------------------
+-- The UserPlane calls need CAP_BPF, so only the structs are checked here;
+-- the upf_stub.lua example drives the calls against a live datapath.
+do
+    local r = gtp.RxEntry()
+    check(r.local_teid == 0 and r.family == 0 and not r.fib and r.ue_addr == "",
+          "RxEntry defaults")
+    r.local_teid, r.family, r.fib = 0x10, 4, true
+    check(r.local_teid == 0x10 and r.family == 4 and r.fib, "RxEntry fields")
+    local t = gtp.Tunnel()
+    check(t.drop == false, "Tunnel.drop defaults off")
+    t.drop = true
+    check(t.drop == true, "Tunnel.drop settable")
+end
+
 print(string.format("\n%d checks, %d failed", tests, failed))
 os.exit(failed == 0 and 0 or 1)

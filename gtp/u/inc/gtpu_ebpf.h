@@ -14,8 +14,7 @@
 extern "C" {
 #endif
 
-/* Userspace side of the GTP-U eBPF TC datapath — PLAN.md §13.2, §13.5,
- * §13.6.
+/* Userspace side of the GTP-U eBPF TC datapath.
  *
  * gtpu_ebpf_open() loads the TC programs (bpf/gtpu_kern.c) through a
  * libbpf skeleton, pins the maps under cfg->pin_dir so forwarding state
@@ -34,7 +33,7 @@ extern "C" {
  * All calls returning int use gtpu_err_t codes. The datapath is
  * optional at runtime: without CAP_BPF/CAP_NET_ADMIN gtpu_ebpf_open()
  * returns GTPU_E_UNSUPPORTED and the caller falls back to the
- * userspace sendmmsg/recvmmsg path (§0.2). The BPF toolchain itself
+ * userspace sendmmsg/recvmmsg path. The BPF toolchain itself
  * (clang, bpftool, libbpf >= 1.0, kernel >= 5.4) is a hard build
  * requirement — configure fails without it.
  */
@@ -133,7 +132,7 @@ typedef struct {
 typedef void (*gtpu_event_cb_t)(void* ctx, const struct gtpu_event* ev);
 
 /* True when the process holds CAP_NET_ADMIN plus CAP_BPF (or
- * CAP_SYS_ADMIN) — the §13.2 capability check. */
+ * CAP_SYS_ADMIN). */
 API_EXPORT bool gtpu_ebpf_supported(void);
 
 /* Load + pin. *out is NULL on failure. */
@@ -160,7 +159,7 @@ API_EXPORT int gtpu_ebpf_attach_anchor(gtpu_ebpf_t*, uint32_t n3_ifindex,
  * lossless. Remove cfg->pin_dir to flush state. */
 API_EXPORT void gtpu_ebpf_close(gtpu_ebpf_t*);
 
-/* ---- Forwarding table (control plane -> datapath, §13.6) ---- */
+/* ---- Forwarding table (control plane -> datapath) ---- */
 
 API_EXPORT int gtpu_teid_add(gtpu_ebpf_t*, const gtpu_tunnel_t*);
 API_EXPORT int gtpu_teid_update(gtpu_ebpf_t*, const gtpu_tunnel_t*);
@@ -187,7 +186,7 @@ API_EXPORT int gtpu_tft_tx_del(gtpu_ebpf_t*, const gtpu_tft_t*);
 /* ---- Observability ---- */
 
 /* Sums the per-CPU slot for this TEID. Slots are teid & GTPU_STATS_MASK,
- * so distinct TEIDs may share counters (§13.5). */
+ * so distinct TEIDs may share counters. */
 API_EXPORT int gtpu_stats_read(gtpu_ebpf_t*, uint32_t teid,
                                struct gtpu_stats* out);
 

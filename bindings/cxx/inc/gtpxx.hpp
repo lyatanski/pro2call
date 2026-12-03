@@ -699,6 +699,27 @@ struct Tunnel {
     std::string dst_mac, src_mac;
     bool        static_mac = false;
     int         qfi        = -1; /* >= 0: 5G PDU Session Container ext */
+    /* Encap half only (UserPlane::set_tx/set_filter_tx): classify onto
+     * this entry, then discard — a PFCP FAR that drops or buffers.
+     * remote_addr may then be empty. */
+    bool drop = false;
+};
+
+/* The decap half of a bearer on its own (UserPlane::set_rx), for a node
+ * whose two directions are provisioned separately — a UPF under PFCP,
+ * where the uplink PDR (local F-TEID) and the downlink FAR (the peer's
+ * F-TEID) arrive in different rules. ue_addr is the inner destination
+ * decap expects; empty = no check (the anchor case: uplink comes FROM
+ * the UE), with family 4 or 6 still restricting the inner IP version
+ * (0 = either). fib routes the decapsulated packet to its next hop
+ * in-kernel; otherwise ifindex is the redirect target (0 = local stack). */
+struct RxEntry {
+    uint32_t    local_teid = 0;
+    uint8_t     ebi        = 0; /* observability only */
+    std::string ue_addr;
+    int         family  = 0; /* 4, 6, or 0 = either / from ue_addr */
+    uint32_t    ifindex = 0;
+    bool        fib     = false;
 };
 
 /* Dedicated bearer: its own tunnel plus the traffic filter steering
@@ -754,6 +775,11 @@ class UserPlane
     /* Ingress decap on gtpu_ifindex, egress encap on inner_ifindex;
      * either may be 0 to skip that direction. */
     void attach(uint32_t gtpu_ifindex, uint32_t inner_ifindex);
+    /* Anchor (PGW-U/UPF) attachment: decap on ingress of n3, encap on
+     * INGRESS of n6, so downlink is encapsulated as it arrives and
+     * redirected to n3 without crossing the IP stack. n3 == n6 is the
+     * single-NIC case. Pair it with RxEntry::fib for the uplink. */
+    void attach_anchor(uint32_t n3_ifindex, uint32_t n6_ifindex);
     void detach();
 
     void add_tunnel(const Tunnel& t);
@@ -762,6 +788,19 @@ class UserPlane
 
     void add_filter(const TrafficFilter& f);
     void del_filter(const TrafficFilter& f);
+
+    /* Split-direction entries (gtpu_rx_set & co.): each call writes one
+     * map entry, create-or-replace, so changing a rule in place never
+     * opens a gap. set_tx/del_tx take a tunnel's encap half only (the
+     * entry keyed on ue_addr/prefix_len; local_teid is just the stats
+     * slot), set_filter_tx/del_filter_tx a filter's. The del_* calls
+     * return false when there was no such entry. */
+    void set_rx(const RxEntry& r);
+    bool del_rx(uint32_t local_teid);
+    void set_tx(const Tunnel& t);
+    bool del_tx(const Tunnel& t);
+    void set_filter_tx(const TrafficFilter& f);
+    bool del_filter_tx(const TrafficFilter& f);
 
     TunnelStats stats(uint32_t local_teid);
 

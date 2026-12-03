@@ -39,7 +39,7 @@
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
-/* ---- Maps (§13.5) — pinned under /sys/fs/bpf/gtpu by the loader ---- */
+/* ---- Maps — pinned under /sys/fs/bpf/gtpu by the loader ---- */
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -127,7 +127,7 @@ static __always_inline struct gtpu_config* config_get(void)
     return bpf_map_lookup_elem(&gtpu_config_map, &key);
 }
 
-/* Per-CPU slot: plain increments, no atomics needed (§13.3). */
+/* Per-CPU slot: plain increments, no atomics needed. */
 static __always_inline struct gtpu_stats* stats_slot(__u32 teid)
 {
     __u32 key = teid & GTPU_STATS_MASK;
@@ -181,7 +181,7 @@ static __always_inline __u16 csum16(const void* buf, __u32 words, __u32 seed)
 }
 
 /* =====================================================================
- * Ingress: GTP-U decapsulation (§13.3)
+ * Ingress: GTP-U decapsulation
  * ===================================================================== */
 
 /* GTPU_RXF_FIB: route a decapsulated packet (Ethernet header kept, its
@@ -307,7 +307,7 @@ static __always_inline int decap(struct __sk_buff* skb, const int pass)
     const __be16 src_port = udp.source;
 
     /* From here on this is GTP-U traffic addressed to us: refuse to
-     * forward against a stale/absent map layout (§13.5 ABI check). */
+     * forward against a stale/absent map layout (ABI check). */
     struct gtpu_config* cfg = config_get();
     if (!cfg || cfg->abi_version != GTPU_ABI_VERSION) {
         struct gtpu_stats* st = stats_slot(0);
@@ -327,7 +327,7 @@ static __always_inline int decap(struct __sk_buff* skb, const int pass)
     struct gtpu_stats* st   = stats_slot(teid);
 
     if (g.msg_type == GTPU_MT_END_MARKER) {
-        /* Handover state machine runs in userspace (§13.3). */
+        /* Handover state machine runs in userspace. */
         emit_event(GTPU_EV_END_MARKER, teid, src_family, src_addr, src_port,
                    st);
         return pass;
@@ -366,7 +366,7 @@ static __always_inline int decap(struct __sk_buff* skb, const int pass)
                 if (bpf_skb_load_bytes(skb, payload_off - 1, &next, 1))
                     return pass;
             }
-            if (next) return pass; /* pathological chain (§13.3) */
+            if (next) return pass; /* pathological chain */
         }
     }
 
@@ -414,8 +414,8 @@ static __always_inline int decap(struct __sk_buff* skb, const int pass)
         }
     }
 
-    /* Strip IP+UDP+GTP-U in-place, keeping the Ethernet header (§0.2:
-     * bpf_skb_adjust_room, no clones). skb->protocol was set from the outer
+    /* Strip IP+UDP+GTP-U in-place, keeping the Ethernet header
+     * (bpf_skb_adjust_room, no clones). skb->protocol was set from the outer
      * header before TC ran, and the stack dispatches on it, not on the
      * ethertype rewritten below: an IPv6 PDN inside an IPv4 tunnel (or the
      * reverse) has to say so here or it is handed to ip_rcv and dropped. */
@@ -461,7 +461,7 @@ int gtpu_decap_chain(struct __sk_buff* skb)
 }
 
 /* =====================================================================
- * Egress: GTP-U encapsulation (§13.4)
+ * Egress: GTP-U encapsulation
  * ===================================================================== */
 
 /* Probe the four port tiers of a TFT key whose family/proto/addresses are
@@ -697,7 +697,7 @@ int gtpu_encap(struct __sk_buff* skb)
     }
 
     /* ---- Resolve outer MACs before mutating the packet ----
-     * bpf_fib_lookup first (§13.4), static per-tunnel MACs as the
+     * bpf_fib_lookup first, static per-tunnel MACs as the
      * lab-topology fallback (or forced via GTPU_TXF_STATIC_MAC). */
 
     __u32 inner_len = skb->len - ETH_HLEN;
@@ -800,7 +800,7 @@ int gtpu_encap(struct __sk_buff* skb)
     udp.source = bpf_htons(GTPU_PORT);
     udp.dest   = tun->remote_port;
     udp.len    = bpf_htons((__u16)udp_len);
-    udp.check  = 0; /* optional for IPv4 (§13.4); v6 computed below */
+    udp.check  = 0; /* optional for IPv4; v6 computed below */
     if (bpf_skb_store_bytes(skb, ETH_HLEN + outer_l3, &udp, sizeof udp, 0))
         return TC_ACT_SHOT;
 

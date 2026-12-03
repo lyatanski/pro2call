@@ -55,12 +55,15 @@ static gtpu_tunnel_t tunnel_to_c(const Tunnel& t)
     c.ebi         = t.ebi;
 
     if (t.ue_addr.empty()) throw Error("tunnel needs ue_addr");
-    if (t.remote_addr.empty()) throw Error("tunnel needs remote_addr");
+    if (t.remote_addr.empty() && !t.drop)
+        throw Error("tunnel needs remote_addr");
     c.inner_family    = inner_addr_parse(t.ue_addr, c.inner_addr);
     c.inner_prefixlen = t.prefix_len;
     c.core_side       = t.core_side;
-    c.outer_family    = inner_addr_parse(t.remote_addr, c.remote_addr);
-    c.remote_port     = t.remote_port;
+    if (!t.remote_addr.empty())
+        c.outer_family = inner_addr_parse(t.remote_addr, c.remote_addr);
+    c.remote_port = t.remote_port;
+    c.drop        = t.drop;
 
     c.rx_ifindex = t.rx_ifindex;
     c.tx_ifindex = t.tx_ifindex;
@@ -115,6 +118,12 @@ void UserPlane::attach(uint32_t gtpu_ifindex, uint32_t inner_ifindex)
     check(gtpu_ebpf_attach(bpf_, gtpu_ifindex, inner_ifindex), "attach");
 }
 
+void UserPlane::attach_anchor(uint32_t n3_ifindex, uint32_t n6_ifindex)
+{
+    check(gtpu_ebpf_attach_anchor(bpf_, n3_ifindex, n6_ifindex),
+          "attach anchor");
+}
+
 void UserPlane::detach()
 {
     check(gtpu_ebpf_detach(bpf_), "detach");
@@ -148,6 +157,59 @@ void UserPlane::del_filter(const TrafficFilter& f)
 {
     gtpu_tft_t c = tft_to_c(f);
     check(gtpu_tft_del(bpf_, &c), "delete traffic filter");
+}
+
+/* NOENT on a delete is "already gone": false rather than an error. */
+static bool deleted(int rc, const char* doing)
+{
+    if (rc == GTPU_E_NOENT) return false;
+    check(rc, doing);
+    return true;
+}
+
+void UserPlane::set_rx(const RxEntry& r)
+{
+    gtpu_rx_t c;
+    std::memset(&c, 0, sizeof c);
+    c.local_teid = r.local_teid;
+    c.ebi        = r.ebi;
+    if (!r.ue_addr.empty())
+        c.inner_family = inner_addr_parse(r.ue_addr, c.inner_addr);
+    if (r.family == 4) c.inner_family = AF_INET;
+    else if (r.family == 6) c.inner_family = AF_INET6;
+    else if (r.family != 0) throw Error("rx entry family must be 0, 4 or 6");
+    c.ifindex = r.ifindex;
+    c.fib     = r.fib;
+    check(gtpu_rx_set(bpf_, &c), "set rx entry");
+}
+
+bool UserPlane::del_rx(uint32_t local_teid)
+{
+    return deleted(gtpu_rx_del(bpf_, local_teid), "delete rx entry");
+}
+
+void UserPlane::set_tx(const Tunnel& t)
+{
+    gtpu_tunnel_t c = tunnel_to_c(t);
+    check(gtpu_tx_set(bpf_, &c), "set tx entry");
+}
+
+bool UserPlane::del_tx(const Tunnel& t)
+{
+    gtpu_tunnel_t c = tunnel_to_c(t);
+    return deleted(gtpu_tx_del(bpf_, &c), "delete tx entry");
+}
+
+void UserPlane::set_filter_tx(const TrafficFilter& f)
+{
+    gtpu_tft_t c = tft_to_c(f);
+    check(gtpu_tft_tx_set(bpf_, &c), "set tx filter");
+}
+
+bool UserPlane::del_filter_tx(const TrafficFilter& f)
+{
+    gtpu_tft_t c = tft_to_c(f);
+    return deleted(gtpu_tft_tx_del(bpf_, &c), "delete tx filter");
 }
 
 TunnelStats UserPlane::stats(uint32_t local_teid)

@@ -1,4 +1,4 @@
-# BPF compilation support (PLAN.md §13.2).
+# BPF compilation support.
 #
 # add_bpf_object(<target> <src.c>) compiles a BPF C source with
 # `clang -target bpf -g -O2` (BTF included via -g), strips DWARF with
