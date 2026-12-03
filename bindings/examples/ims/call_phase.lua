@@ -107,6 +107,13 @@ M.duration_s = cfg.num("CALL_DURATION_S", 0)
 -- The pause between one call of a pair and the next, for the same reason as
 -- CALL_REVERSE_SLEEP_MS, whose value it defaults to.
 M.gap_ms     = cfg.num("CALL_GAP_MS", M.reverse_sleep_ms)
+-- Open-loop duration mode: calls arrive at CALL_RATE per second on a fixed
+-- clock, each taken by whichever pair is idle (a pair is idle from CALL_GAP_MS
+-- after its call ends), instead of every pair redialling as soon as it can.
+-- The offered rate then no longer falls when the network slows down or a
+-- call hangs on a timeout; an arrival that finds no idle pair is counted
+-- ("no idle pair"), as the generator's own shortfall. 0 = closed loop.
+M.rate       = cfg.num("CALL_RATE", 0)
 -- How often duration mode prints its running totals: a run of hours is
 -- otherwise silent between the banner and the report.
 M.report_s   = cfg.num("CALL_REPORT_S", 60)
@@ -247,7 +254,7 @@ function M.new(ctx)
     local calls, by_callid = {}, {}
     local pending, guard, finished = 0, nil, nil
     local st = {
-        pairs_total = 0, eligible = 0, attempted = 0, answered = 0, released = 0,
+        pairs_total = 0, eligible = 0, attempted = 0, answered = 0, released = 0, no_idle = 0,
         expected = 0,                         -- refused with CALL_EXPECT_STATUS
         net_released = 0,                     -- the network's BYE came first
         passed = 0,                           -- calls that ended the way CALL_MIX asked
@@ -1249,9 +1256,15 @@ function M.new(ctx)
         local deadline = t_start + M.duration_s * 1000
         local n, idle, ticker, guard_l, ended = 0, 0, nil, nil, false
 
-        log.banner(("Calls — every one of %d pair(s) for %ds, %d carrying RTP, %d ms hold, %d ms gap%s")
-            :format(#list, M.duration_s, st.media_calls, M.hold_ms, M.gap_ms,
-                    M.reverse and ", alternating direction" or ""))
+        if M.rate > 0 then
+            log.banner(("Calls — %.1f call/s for %ds over %d pair(s), %d carrying RTP, %d ms hold, %d ms gap%s")
+                :format(M.rate, M.duration_s, #list, st.media_calls, M.hold_ms, M.gap_ms,
+                        M.reverse and ", alternating direction" or ""))
+        else
+            log.banner(("Calls — every one of %d pair(s) for %ds, %d carrying RTP, %d ms hold, %d ms gap%s")
+                :format(#list, M.duration_s, st.media_calls, M.hold_ms, M.gap_ms,
+                        M.reverse and ", alternating direction" or ""))
+        end
         log.line("", ("%d of %d structural pair(s) eligible"):format(st.eligible, st.pairs_total))
         dialled_line(list[1].mt)
         mix_line()
@@ -1260,8 +1273,9 @@ function M.new(ctx)
             local active = 0
             for _, c in pairs(calls) do if not c.done then active = active + 1 end end
             log.line(("t+%ds"):format(math.floor((now() - t_start) / 1000)),
-                ("%d attempted, %d answered, %d failed, %d up")
-                :format(st.attempted, st.answered, stats_.total(st.stage), active))
+                ("%d attempted, %d answered, %d failed, %d up%s")
+                :format(st.attempted, st.answered, stats_.total(st.stage), active,
+                        M.rate > 0 and (", %d no idle pair"):format(st.no_idle) or ""))
         end
 
         local function finish()
@@ -1290,13 +1304,8 @@ function M.new(ctx)
             finish()
         end)
 
-        local function next_call(i, p)
-            if ended then return end
-            if now() >= deadline then
-                idle = idle + 1
-                if idle == #list then finish() end
-                return
-            end
+        -- One call of pair p (list index i); on_done runs when it has ended
+        local function place_pair(i, p, on_done)
             p.k = (p.k or 0) + 1
             local gen = p.k % 2
             if p.hist and p.hist[gen] then collect_call(p.hist[gen]) end
@@ -1308,7 +1317,51 @@ function M.new(ctx)
             local step = M.reverse and math.floor((p.k - 1) / 2) or (p.k - 1)
             n = n + 1
             p.hist[gen] = place(n, mo, mt, i <= st.media_calls, gen,
-                                M.mix[step % #M.mix + 1], function()
+                                M.mix[step % #M.mix + 1], on_done)
+        end
+
+        if M.rate > 0 then
+            -- Idle pairs in a FIFO (head/tail indices: a Lua array with holes
+            -- has no reliable length). Arrivals are due at t_start + k/rate,
+            -- so timer lateness does not accumulate into a lower rate.
+            local q, qh, qt, k, closed = {}, 1, 0, 0, false
+            local function push(e) qt = qt + 1; q[qt] = e end
+            local function all_idle() return qt - qh + 1 == #list end
+            for i, p in ipairs(list) do push({ i = i, p = p }) end
+            local function arrival()
+                if ended then return end
+                if now() >= deadline then
+                    closed = true
+                    if all_idle() then finish() end
+                    return
+                end
+                k = k + 1
+                if qh <= qt then
+                    local e = q[qh]; q[qh] = nil; qh = qh + 1
+                    place_pair(e.i, e.p, function()
+                        loop:after(M.gap_ms, function()
+                            push(e)
+                            if closed and all_idle() then finish() end
+                        end)
+                    end)
+                else
+                    st.no_idle = st.no_idle + 1
+                end
+                local due = t_start + k * 1000 / M.rate
+                loop:after(math.max(0, math.floor(due - now())), arrival)
+            end
+            arrival()
+            return
+        end
+
+        local function next_call(i, p)
+            if ended then return end
+            if now() >= deadline then
+                idle = idle + 1
+                if idle == #list then finish() end
+                return
+            end
+            place_pair(i, p, function()
                 loop:after(M.gap_ms, function() next_call(i, p) end)
             end)
         end
@@ -1347,6 +1400,9 @@ function M.new(ctx)
             :format(st.answered, st.attempted, st.eligible, st.pairs_total))
         if st.attempted > 0 then
             log.line("ASR (answer/seizure)", ("%.1f%%"):format(st.answered / st.attempted * 100))
+        end
+        if M.rate > 0 and M.duration_s > 0 then
+            log.line("arrivals not placed", ("%d (no idle pair at %.1f call/s)"):format(st.no_idle, M.rate))
         end
         log.line("calls released (BYE)", tostring(st.released))
         if st.net_released > 0 or M.expect_release == "network" then

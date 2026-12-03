@@ -22,7 +22,7 @@ add_custom_command(
     COMMENT "pfcpgen: generating pfcp message layer"
     VERBATIM)
 
-add_library(${name} src/pfcp.c ${pfcpgen_out}/src/pfcp_msg.c)
+add_library(${name} src/pfcp.c src/pfcp_ie.c ${pfcpgen_out}/src/pfcp_msg.c)
 target_include_directories(${name} PUBLIC ${pfcpgen_out}/inc inc)
 target_link_libraries(${name} PUBLIC task)  # tlv.h + endian.h
 

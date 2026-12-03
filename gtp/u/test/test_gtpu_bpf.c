@@ -43,6 +43,7 @@ static const uint8_t UE2[4]       = { 10, 45, 0, 3 };
 static const uint8_t UE3[4]       = { 10, 45, 0, 4 }; /* concurrent-UE source A */
 static const uint8_t UE4[4]       = { 10, 45, 0, 5 }; /* concurrent-UE source B */
 static const uint8_t UE5[4]       = { 10, 45, 0, 6 }; /* anchor-side bearer's UE */
+static const uint8_t UE6[4]       = { 10, 45, 0, 7 }; /* split-entry (UPF) UE */
 static const uint8_t HOST[4]      = { 203, 0, 113, 10 };
 static const uint8_t PCSCF[4]     = { 203, 0, 113, 20 }; /* destination-steered filter target */
 static const uint8_t O_LOCAL[4]   = { 198, 51, 100, 1 };
@@ -229,7 +230,7 @@ static void drain_events(gtpu_ebpf_t* g)
 spec ("gtpu_bpf") {
     int          priv     = gtpu_ebpf_supported();
     gtpu_ebpf_t* g        = NULL;
-    int          decap_fd = -1, encap_fd = -1;
+    int          decap_fd = -1, encap_fd = -1, chain_fd = -1;
 
     gtpu_tunnel_t bearer_a;
     memset(&bearer_a, 0, sizeof bearer_a);
@@ -258,7 +259,9 @@ spec ("gtpu_bpf") {
             check(gtpu_ebpf_open(&g, &cfg) == GTPU_OK);
             decap_fd = gtpu_ebpf_prog_fd(g, GTPU_PROG_DECAP);
             encap_fd = gtpu_ebpf_prog_fd(g, GTPU_PROG_ENCAP);
+            chain_fd = gtpu_ebpf_prog_fd(g, GTPU_PROG_DECAP_CHAIN);
             check(decap_fd >= 0);
+            check(chain_fd >= 0);
             check(encap_fd >= 0);
         }
 
@@ -818,6 +821,131 @@ spec ("gtpu_bpf") {
             check(ret == TC_ACT_OK);
             check(olen == 14 + ilen);
             check(memcmp(out + 14, inner, ilen) == 0);
+        }
+    }
+
+    context ("split entries (PFCP anchor)") {
+        /* A UPF provisions each direction from its own PDR/FAR: the uplink
+         * decap entry (local F-TEID 0x3001) and the downlink encap entry
+         * (UE6 -> peer TEID 0x4001) are written independently. */
+        gtpu_tunnel_t dl;
+        memset(&dl, 0, sizeof dl);
+        dl.remote_teid  = 0x4001;
+        dl.inner_family = AF_INET;
+        memcpy(dl.inner_addr, UE6, 4);
+        dl.outer_family = AF_INET;
+        memcpy(dl.remote_addr, O_PEER, 4);
+        dl.tx_ifindex = 1;
+        dl.static_mac = true;
+        memcpy(dl.dst_mac, (uint8_t[6]){ 2, 0, 0, 0, 0, 2 }, 6);
+        memcpy(dl.src_mac, (uint8_t[6]){ 2, 0, 0, 0, 0, 1 }, 6);
+
+        it ("hands what the chained decap does not consume to the next filter",
+            !!g) {
+            uint8_t inner[128], in[256], out[4096];
+            size_t  ilen = inner_udp4(inner, UE6, 9999, 40000, "downlink");
+            size_t  ln   = eth_push(in, 0x0800);
+            memcpy(in + ln, inner, ilen);
+            ln += ilen;
+
+            uint32_t ret;
+            size_t   olen;
+            check(run_prog(chain_fd, in, ln, out, &olen, &ret) == 0);
+            check(ret == (uint32_t)TC_ACT_UNSPEC);
+            check(olen == ln && memcmp(out, in, ln) == 0);
+            /* the plain decap keeps handing it to the stack */
+            check(run_prog(decap_fd, in, ln, out, &olen, &ret) == 0);
+            check(ret == TC_ACT_OK);
+        }
+
+        it ("decaps uplink on a decap-only entry routed by FIB", !!g) {
+            gtpu_rx_t rx;
+            memset(&rx, 0, sizeof rx);
+            rx.local_teid   = 0x3001;
+            rx.inner_family = AF_INET;
+            rx.fib          = true;
+            check(gtpu_rx_set(g, &rx) == GTPU_OK);
+            check(gtpu_rx_set(g, &rx) == GTPU_OK); /* replace, not EEXIST */
+
+            uint8_t inner[128], in[256], out[4096];
+            size_t  ilen = inner_udp4_from(inner, UE6, HOST, 40000, 5060, "ul");
+            size_t  ln   = gpdu4(in, GTPU_MT_GPDU, 0x3001, 0, inner, ilen);
+
+            uint32_t ret;
+            size_t   olen;
+            check(run_prog(chain_fd, in, ln, out, &olen, &ret) == 0);
+            /* A test run has no ingress device to route from, so the lookup
+             * cannot resolve: the decapsulated packet goes to the stack,
+             * untouched (TTL included), rather than being shot. A resolved
+             * lookup is a TC_ACT_REDIRECT with the TTL one lower. */
+            check(ret == TC_ACT_OK || ret == TC_ACT_REDIRECT);
+            check(olen == 14 + ilen);
+            if (ret == TC_ACT_OK) check(memcmp(out + 14, inner, ilen) == 0);
+            if (ret == TC_ACT_REDIRECT) check(out[14 + 8] == inner[8] - 1);
+
+            struct gtpu_stats st;
+            check(gtpu_stats_read(g, 0x3001, &st) == GTPU_OK);
+            check(st.rx_pkts >= 1);
+        }
+
+        it ("encaps downlink on an encap-only entry and drops on a DROP one",
+            !!g) {
+            check(gtpu_tx_set(g, &dl) == GTPU_OK);
+
+            uint8_t inner[128], in[256], out[4096];
+            size_t  ilen = inner_udp4(inner, UE6, 5060, 40000, "dl");
+            size_t  ln   = eth_push(in, 0x0800);
+            memcpy(in + ln, inner, ilen);
+            ln += ilen;
+
+            uint32_t ret;
+            size_t   olen;
+            check(run_prog(encap_fd, in, ln, out, &olen, &ret) == 0);
+            check(ret == TC_ACT_REDIRECT);
+            check(olen == ln + 36);
+            check(be16g(out + 14 + 20 + 8 + 6) == 0x4001); /* GTP-U TEID lo */
+
+            /* FAR -> BUFF/DROP: the same key now discards in place */
+            gtpu_tunnel_t drop = dl;
+            drop.drop          = true;
+            drop.remote_teid   = 0;
+            check(gtpu_tx_set(g, &drop) == GTPU_OK);
+            check(run_prog(encap_fd, in, ln, out, &olen, &ret) == 0);
+            check(ret == TC_ACT_SHOT);
+
+            check(gtpu_tx_del(g, &dl) == GTPU_OK);
+            check(run_prog(encap_fd, in, ln, out, &olen, &ret) == 0);
+            check(ret == TC_ACT_OK);
+            check(gtpu_tx_del(g, &dl) == GTPU_E_NOENT);
+        }
+
+        it ("steers a filter's encap half without a decap entry", !!g) {
+            gtpu_tft_t f;
+            memset(&f, 0, sizeof f);
+            f.tunnel             = dl;
+            f.tunnel.remote_teid = 0x4002;
+            f.proto              = 17;
+            f.remote_port        = 5004; /* inner src port: the media peer */
+            check(gtpu_tft_tx_set(g, &f) == GTPU_OK);
+
+            uint8_t inner[128], in[256], out[4096];
+            size_t  ilen = inner_udp4(inner, UE6, 5004, 40000, "rtp");
+            size_t  ln   = eth_push(in, 0x0800);
+            memcpy(in + ln, inner, ilen);
+            ln += ilen;
+
+            uint32_t ret;
+            size_t   olen;
+            check(run_prog(encap_fd, in, ln, out, &olen, &ret) == 0);
+            check(ret == TC_ACT_REDIRECT);
+            check(be16g(out + 14 + 20 + 8 + 6) == 0x4002);
+            check(gtpu_tft_tx_del(g, &f) == GTPU_OK);
+            check(gtpu_tft_tx_del(g, &f) == GTPU_E_NOENT);
+        }
+
+        it ("removes a decap-only entry", !!g) {
+            check(gtpu_rx_del(g, 0x3001) == GTPU_OK);
+            check(gtpu_rx_del(g, 0x3001) == GTPU_E_NOENT);
         }
     }
 

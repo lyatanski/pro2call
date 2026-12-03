@@ -51,6 +51,7 @@ struct gtpu_ebpf {
     pthread_mutex_t       lock; /* §13.6: rx+tx map writes atomic */
 
     bool     rx_attached, tx_attached;
+    bool     tx_ingress; /* anchor mode: encap sits on ingress */
     uint32_t rx_ifindex, tx_ifindex;
     uint32_t rx_handle, rx_priority;
     uint32_t tx_handle, tx_priority;
@@ -186,6 +187,8 @@ int gtpu_ebpf_open(gtpu_ebpf_t** out, const gtpu_ebpf_cfg_t* cfg)
 
 /* ---- TC attach/detach (§13.3, §13.4) ---- */
 
+/* *priority in: the filter priority to ask for (0 = the kernel picks);
+ * out: the one it got. */
 static int tc_attach_one(uint32_t ifindex, enum bpf_tc_attach_point ap,
                          struct bpf_program* prog, const char* what,
                          uint32_t* handle, uint32_t* priority)
@@ -199,7 +202,8 @@ static int tc_attach_one(uint32_t ifindex, enum bpf_tc_attach_point ap,
         return err_sys(rc);
     }
 
-    GTPU_LIBBPF_OPTS(bpf_tc_opts, opts, .prog_fd = bpf_program__fd(prog));
+    GTPU_LIBBPF_OPTS(bpf_tc_opts, opts, .prog_fd = bpf_program__fd(prog),
+                     .priority = *priority);
     rc = bpf_tc_attach(&hook, &opts);
     if (rc) {
         MESG_FAIL("gtpu: %s attach on ifindex %u failed: %s", what, ifindex,
@@ -235,21 +239,52 @@ int gtpu_ebpf_attach(gtpu_ebpf_t* g, uint32_t gtpu_ifindex,
     if (!g) return GTPU_E_INVAL;
 
     if (gtpu_ifindex && !g->rx_attached) {
-        int rc = tc_attach_one(gtpu_ifindex, BPF_TC_INGRESS,
-                               g->skel->progs.gtpu_decap, "decap",
-                               &g->rx_handle, &g->rx_priority);
+        g->rx_priority = 0;
+        int rc         = tc_attach_one(gtpu_ifindex, BPF_TC_INGRESS,
+                                       g->skel->progs.gtpu_decap, "decap",
+                                       &g->rx_handle, &g->rx_priority);
         if (rc) return rc;
         g->rx_ifindex  = gtpu_ifindex;
         g->rx_attached = true;
     }
     if (inner_ifindex && !g->tx_attached) {
-        int rc = tc_attach_one(inner_ifindex, BPF_TC_EGRESS,
-                               g->skel->progs.gtpu_encap, "encap",
-                               &g->tx_handle, &g->tx_priority);
+        g->tx_priority = 0;
+        int rc         = tc_attach_one(inner_ifindex, BPF_TC_EGRESS,
+                                       g->skel->progs.gtpu_encap, "encap",
+                                       &g->tx_handle, &g->tx_priority);
         if (rc) return rc;
         g->tx_ifindex  = inner_ifindex;
         g->tx_attached = true;
     }
+    return GTPU_OK;
+}
+
+int gtpu_ebpf_attach_anchor(gtpu_ebpf_t* g, uint32_t n3_ifindex,
+                            uint32_t n6_ifindex)
+{
+    if (!g || !n3_ifindex || !n6_ifindex) return GTPU_E_INVAL;
+    if (g->rx_attached || g->tx_attached) return GTPU_E_EXIST;
+
+    /* Explicit priorities: on a shared hook the decap must run first, and
+     * the kernel's automatic ones would put the later filter ahead. */
+    g->rx_priority = 1;
+    int rc         = tc_attach_one(n3_ifindex, BPF_TC_INGRESS,
+                                   g->skel->progs.gtpu_decap_chain, "decap",
+                                   &g->rx_handle, &g->rx_priority);
+    if (rc) return rc;
+    g->rx_ifindex  = n3_ifindex;
+    g->rx_attached = true;
+
+    g->tx_priority = 2;
+    rc = tc_attach_one(n6_ifindex, BPF_TC_INGRESS, g->skel->progs.gtpu_encap,
+                       "encap", &g->tx_handle, &g->tx_priority);
+    if (rc) {
+        gtpu_ebpf_detach(g);
+        return rc;
+    }
+    g->tx_ifindex  = n6_ifindex;
+    g->tx_attached = true;
+    g->tx_ingress  = true;
     return GTPU_OK;
 }
 
@@ -262,9 +297,11 @@ int gtpu_ebpf_detach(gtpu_ebpf_t* g)
         g->rx_attached = false;
     }
     if (g->tx_attached) {
-        tc_detach_one(g->tx_ifindex, BPF_TC_EGRESS, g->tx_handle,
-                      g->tx_priority);
+        tc_detach_one(g->tx_ifindex,
+                      g->tx_ingress ? BPF_TC_INGRESS : BPF_TC_EGRESS,
+                      g->tx_handle, g->tx_priority);
         g->tx_attached = false;
+        g->tx_ingress  = false;
     }
     return GTPU_OK;
 }
@@ -316,6 +353,7 @@ static void tun_to_tx(const gtpu_tunnel_t* t, struct gtpu_tx_tun* tx)
     tx->qfi          = t->qfi;
     if (t->static_mac) tx->flags |= GTPU_TXF_STATIC_MAC;
     if (t->has_qfi) tx->flags |= GTPU_TXF_QFI;
+    if (t->drop) tx->flags |= GTPU_TXF_DROP;
     memcpy(tx->remote_addr, t->remote_addr, 16);
     memcpy(tx->dst_mac, t->dst_mac, 6);
     memcpy(tx->src_mac, t->src_mac, 6);
@@ -524,6 +562,113 @@ int gtpu_tft_del(gtpu_ebpf_t* g, const gtpu_tft_t* f)
     return err_sys(rc1 ? rc1 : rc2);
 }
 
+/* ---- Split-direction entries ---- */
+
+int gtpu_rx_set(gtpu_ebpf_t* g, const gtpu_rx_t* r)
+{
+    if (!g || !r || !r->local_teid) return GTPU_E_INVAL;
+    if (r->inner_family != AF_UNSPEC && r->inner_family != AF_INET &&
+        r->inner_family != AF_INET6)
+        return GTPU_E_INVAL;
+
+    struct gtpu_rx_tun rx;
+    memset(&rx, 0, sizeof rx);
+    rx.inner_family = r->inner_family;
+    rx.ebi          = r->ebi;
+    memcpy(rx.inner_addr, r->inner_addr, 16);
+    rx.ifindex = r->ifindex;
+    if (r->fib) rx.flags |= GTPU_RXF_FIB;
+
+    int rc = bpf_map_update_elem(bpf_map__fd(g->skel->maps.teid_rx_map),
+                                 &r->local_teid, &rx, BPF_ANY);
+    return err_sys(rc);
+}
+
+int gtpu_rx_del(gtpu_ebpf_t* g, uint32_t local_teid)
+{
+    if (!g || !local_teid) return GTPU_E_INVAL;
+    return err_sys(bpf_map_delete_elem(bpf_map__fd(g->skel->maps.teid_rx_map),
+                                       &local_teid));
+}
+
+/* The encap half carries no local TEID requirement (it is only the stats
+ * slot), but must say where to send. */
+static int tx_check(const gtpu_tunnel_t* t)
+{
+    if (!t) return GTPU_E_INVAL;
+    if (t->inner_family != AF_INET && t->inner_family != AF_INET6)
+        return GTPU_E_INVAL;
+    if (t->drop) return GTPU_OK; /* never emitted: no peer needed */
+    if (!t->remote_teid) return GTPU_E_INVAL;
+    if (t->outer_family != AF_INET && t->outer_family != AF_INET6)
+        return GTPU_E_INVAL;
+    uint8_t max = t->inner_family == AF_INET ? 32 : 128;
+    if (t->inner_prefixlen > max) return GTPU_E_INVAL;
+    return GTPU_OK;
+}
+
+int gtpu_tx_set(gtpu_ebpf_t* g, const gtpu_tunnel_t* t)
+{
+    if (!g) return GTPU_E_INVAL;
+    int rc = tx_check(t);
+    if (rc) return rc;
+
+    struct gtpu_tx_tun   tx;
+    struct gtpu_lpm6_key lpm;
+    memset(&lpm, 0, sizeof lpm);
+    tun_to_tx(t, &tx);
+    int fd = tun_lpm(g, t, &lpm);
+    return err_sys(bpf_map_update_elem(fd, &lpm, &tx, BPF_ANY));
+}
+
+int gtpu_tx_del(gtpu_ebpf_t* g, const gtpu_tunnel_t* t)
+{
+    if (!g || !t) return GTPU_E_INVAL;
+    if (t->inner_family != AF_INET && t->inner_family != AF_INET6)
+        return GTPU_E_INVAL;
+    struct gtpu_lpm6_key lpm;
+    memset(&lpm, 0, sizeof lpm);
+    int fd = tun_lpm(g, t, &lpm);
+    return err_sys(bpf_map_delete_elem(fd, &lpm));
+}
+
+static int tft_tx_key(const gtpu_tft_t* f, struct gtpu_tft_key* k)
+{
+    if (!f || !f->proto) return GTPU_E_INVAL;
+    int rc = tx_check(&f->tunnel);
+    if (rc) return rc;
+    memset(k, 0, sizeof *k);
+    k->family      = f->tunnel.inner_family;
+    k->proto       = f->proto;
+    k->ue_port     = htons(f->ue_port);
+    k->remote_port = htons(f->remote_port);
+    memcpy(k->ue_addr, f->tunnel.inner_addr, 16);
+    memcpy(k->ue_saddr, f->inner_saddr, 16);
+    return GTPU_OK;
+}
+
+int gtpu_tft_tx_set(gtpu_ebpf_t* g, const gtpu_tft_t* f)
+{
+    if (!g) return GTPU_E_INVAL;
+    struct gtpu_tft_key k;
+    int                 rc = tft_tx_key(f, &k);
+    if (rc) return rc;
+    struct gtpu_tx_tun tx;
+    tun_to_tx(&f->tunnel, &tx);
+    return err_sys(bpf_map_update_elem(bpf_map__fd(g->skel->maps.teid_tft_map),
+                                       &k, &tx, BPF_ANY));
+}
+
+int gtpu_tft_tx_del(gtpu_ebpf_t* g, const gtpu_tft_t* f)
+{
+    if (!g) return GTPU_E_INVAL;
+    struct gtpu_tft_key k;
+    int                 rc = tft_tx_key(f, &k);
+    if (rc) return rc;
+    return err_sys(
+        bpf_map_delete_elem(bpf_map__fd(g->skel->maps.teid_tft_map), &k));
+}
+
 /* ---- Observability ---- */
 
 int gtpu_stats_read(gtpu_ebpf_t* g, uint32_t teid, struct gtpu_stats* out)
@@ -606,6 +751,8 @@ int gtpu_ebpf_prog_fd(gtpu_ebpf_t* g, gtpu_prog_id_t id)
     switch (id) {
     case GTPU_PROG_DECAP: return bpf_program__fd(g->skel->progs.gtpu_decap);
     case GTPU_PROG_ENCAP: return bpf_program__fd(g->skel->progs.gtpu_encap);
+    case GTPU_PROG_DECAP_CHAIN:
+        return bpf_program__fd(g->skel->progs.gtpu_decap_chain);
     }
     return GTPU_E_INVAL;
 }

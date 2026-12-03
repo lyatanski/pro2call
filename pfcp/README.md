@@ -81,5 +81,19 @@ What the generated structs look like:
   the generator uses the registry (Table 8.1.2-1), which says 185.
 
 Not generated yet: typed structs for grouped IEs (Create PDR, PDI,
-Create FAR, …) and typed value codecs (F-SEID, F-TEID, Node ID, Apply
-Action …). Those are views today.
+Create FAR, …) — those are views, walked with `pfcp_view_iter()` or
+searched with `pfcp_group_find()`.
+
+## Typed IE values
+
+`pfcp_ie.h` (hand-written) decodes and encodes the values a user plane
+function works with: Node ID, F-SEID, F-TEID (CHOOSE / CHOOSE ID), UE IP
+Address, Outer Header Creation, SDF Filter, Apply Action, the interface
+and Cause values, plus integer shortcuts. `pfcp_dec_*` takes one IE's
+value view and fills a struct; `pfcp_put_*` writes the whole IE.
+
+```c
+pfcp_fteid_t f;
+if (pfcp_dec_fteid(pdi_fteid, &f) == PFCP_OK && f.ch)
+    /* the UP function allocates; f.chid / f.choose_id share it */;
+```

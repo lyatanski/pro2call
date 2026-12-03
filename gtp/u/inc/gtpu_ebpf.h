@@ -95,6 +95,9 @@ typedef struct {
 
     bool    has_qfi; /* 5G: emit PDU Session Container ext */
     uint8_t qfi;
+
+    bool drop; /* encap side: classify onto this entry, then discard
+                * (GTPU_TXF_DROP — a PFCP FAR that drops or buffers) */
 } gtpu_tunnel_t;
 
 /* Dedicated bearer: its own TEID pair plus the traffic filter that
@@ -112,6 +115,21 @@ typedef struct {
     uint8_t       inner_saddr[16]; /* inner src match; all-zero = any */
 } gtpu_tft_t;
 
+/* Decap half of a bearer on its own, for a node whose two directions are
+ * provisioned separately — a UPF under PFCP, where the uplink PDR (local
+ * F-TEID) and the downlink FAR (the peer's F-TEID) arrive in different
+ * rules, often in different messages. */
+typedef struct {
+    uint32_t local_teid;     /* teid_rx_map key */
+    uint8_t  ebi;            /* observability only */
+    uint8_t  inner_family;   /* AF_INET / AF_INET6; AF_UNSPEC = either */
+    uint8_t  inner_addr[16]; /* expected inner dst; all-zero = no check
+                              * (the anchor case: uplink is FROM the UE) */
+    uint32_t ifindex;        /* redirect target; 0 = local stack */
+    bool     fib;            /* GTPU_RXF_FIB: route the inner packet to its
+                              * next hop in-kernel; ifindex is ignored */
+} gtpu_rx_t;
+
 typedef void (*gtpu_event_cb_t)(void* ctx, const struct gtpu_event* ev);
 
 /* True when the process holds CAP_NET_ADMIN plus CAP_BPF (or
@@ -127,6 +145,16 @@ API_EXPORT int gtpu_ebpf_attach(gtpu_ebpf_t*, uint32_t gtpu_ifindex,
                                 uint32_t inner_ifindex);
 API_EXPORT int gtpu_ebpf_detach(gtpu_ebpf_t*);
 
+/* Anchor (PGW-U/UPF) attachment: decap on clsact ingress of the N3/S5-U
+ * interface and encap on clsact INGRESS of the N6/SGi interface, so
+ * downlink is encapsulated as it arrives and redirected to N3 without
+ * crossing the IP stack (pair it with gtpu_rx_t.fib for the uplink). When
+ * both are one interface the decap is installed ahead of the encap in its
+ * chaining form, handing everything it does not consume (PFCP, ARP,
+ * N6 downlink) on to the encap rather than to the stack. */
+API_EXPORT int gtpu_ebpf_attach_anchor(gtpu_ebpf_t*, uint32_t n3_ifindex,
+                                       uint32_t n6_ifindex);
+
 /* Detaches, unloads the programs and frees. Pinned maps stay: the next
  * open() reuses them, which is what makes reloads forwarding-state
  * lossless. Remove cfg->pin_dir to flush state. */
@@ -140,6 +168,21 @@ API_EXPORT int gtpu_teid_del(gtpu_ebpf_t*, const gtpu_tunnel_t*);
 
 API_EXPORT int gtpu_tft_add(gtpu_ebpf_t*, const gtpu_tft_t*);
 API_EXPORT int gtpu_tft_del(gtpu_ebpf_t*, const gtpu_tft_t*);
+
+/* ---- Split-direction entries (gtpu_rx_t above) ----
+ *
+ * Each call writes exactly one map entry, create-or-replace, so changing a
+ * rule in place never opens a gap in forwarding. gtpu_tx_set/del take a
+ * tunnel's encap half only — the LPM entry for inner_addr/inner_prefixlen;
+ * local_teid there is just the stats slot and may be 0 — and
+ * gtpu_tft_tx_set/del a filter's encap half only, leaving the decap
+ * entries alone. */
+API_EXPORT int gtpu_rx_set(gtpu_ebpf_t*, const gtpu_rx_t*);
+API_EXPORT int gtpu_rx_del(gtpu_ebpf_t*, uint32_t local_teid);
+API_EXPORT int gtpu_tx_set(gtpu_ebpf_t*, const gtpu_tunnel_t*);
+API_EXPORT int gtpu_tx_del(gtpu_ebpf_t*, const gtpu_tunnel_t*);
+API_EXPORT int gtpu_tft_tx_set(gtpu_ebpf_t*, const gtpu_tft_t*);
+API_EXPORT int gtpu_tft_tx_del(gtpu_ebpf_t*, const gtpu_tft_t*);
 
 /* ---- Observability ---- */
 
@@ -156,7 +199,11 @@ API_EXPORT int gtpu_events_fd(gtpu_ebpf_t*);
 
 /* ---- Introspection (tests, BPF_PROG_TEST_RUN harnesses) ---- */
 
-typedef enum { GTPU_PROG_DECAP, GTPU_PROG_ENCAP } gtpu_prog_id_t;
+typedef enum {
+    GTPU_PROG_DECAP,
+    GTPU_PROG_ENCAP,
+    GTPU_PROG_DECAP_CHAIN /* decap handing the unconsumed to the next filter */
+} gtpu_prog_id_t;
 typedef enum {
     GTPU_MAP_TEID_RX,
     GTPU_MAP_TEID_TX4,

@@ -184,15 +184,82 @@ static __always_inline __u16 csum16(const void* buf, __u32 words, __u32 seed)
  * Ingress: GTP-U decapsulation (§13.3)
  * ===================================================================== */
 
-SEC("tc")
-int gtpu_decap(struct __sk_buff* skb)
+/* GTPU_RXF_FIB: route a decapsulated packet (Ethernet header kept, its
+ * ethertype already the inner family's) to its next hop in-kernel. The
+ * lookup is the input-path one a router does — from the ingress interface,
+ * so it honours policy routing and needs forwarding enabled there. Anything
+ * it cannot finish goes to the stack (TC_ACT_OK), see GTPU_RXF_FIB. */
+static __always_inline int rx_forward(struct __sk_buff* skb, __u8 family)
+{
+    struct bpf_fib_lookup fib;
+    __builtin_memset(&fib, 0, sizeof fib);
+    fib.family  = family;
+    fib.ifindex = skb->ingress_ifindex;
+
+    __u8 hops;
+    if (family == AF_INET) {
+        struct iphdr ip;
+        if (bpf_skb_load_bytes(skb, ETH_HLEN, &ip, sizeof ip)) return TC_ACT_OK;
+        hops            = ip.ttl;
+        fib.tos         = ip.tos;
+        fib.l4_protocol = ip.protocol;
+        fib.tot_len     = bpf_ntohs(ip.tot_len);
+        fib.ipv4_src    = ip.saddr;
+        fib.ipv4_dst    = ip.daddr;
+    } else {
+        struct ipv6hdr ip6;
+        if (bpf_skb_load_bytes(skb, ETH_HLEN, &ip6, sizeof ip6))
+            return TC_ACT_OK;
+        hops            = ip6.hop_limit;
+        fib.flowinfo    = *(__be32*)&ip6 & bpf_htonl(0x0FFFFFFF);
+        fib.l4_protocol = ip6.nexthdr;
+        fib.tot_len     = (__u16)(sizeof ip6 + bpf_ntohs(ip6.payload_len));
+        __builtin_memcpy(fib.ipv6_src, &ip6.saddr, 16);
+        __builtin_memcpy(fib.ipv6_dst, &ip6.daddr, 16);
+    }
+    if (hops <= 1) return TC_ACT_OK; /* the stack sends Time Exceeded */
+
+    if (bpf_fib_lookup(skb, &fib, sizeof fib, 0) != BPF_FIB_LKUP_RET_SUCCESS)
+        return TC_ACT_OK;
+
+    /* This is a router hop: one off the TTL / hop limit. IPv4 patches its
+     * header checksum over the 16-bit word holding TTL and protocol. */
+    __u8 left = hops - 1;
+    if (family == AF_INET) {
+        __be16 old = bpf_htons((__u16)((__u16)hops << 8 | fib.l4_protocol));
+        __be16 neu = bpf_htons((__u16)((__u16)left << 8 | fib.l4_protocol));
+        if (bpf_l3_csum_replace(skb, ETH_HLEN + offsetof(struct iphdr, check),
+                                old, neu, sizeof neu))
+            return TC_ACT_SHOT;
+        if (bpf_skb_store_bytes(skb, ETH_HLEN + offsetof(struct iphdr, ttl),
+                                &left, 1, 0))
+            return TC_ACT_SHOT;
+    } else if (bpf_skb_store_bytes(
+                   skb, ETH_HLEN + offsetof(struct ipv6hdr, hop_limit), &left,
+                   1, 0)) {
+        return TC_ACT_SHOT;
+    }
+
+    __u8 macs[12];
+    __builtin_memcpy(macs, fib.dmac, 6);
+    __builtin_memcpy(macs + 6, fib.smac, 6);
+    if (bpf_skb_store_bytes(skb, 0, macs, sizeof macs, 0)) return TC_ACT_SHOT;
+    return bpf_redirect(fib.ifindex, 0);
+}
+
+/* The decap proper. `pass` is what a packet this program does not consume
+ * returns — anything not a G-PDU for a known bearer: TC_ACT_OK hands it to
+ * the stack (gtpu_decap), TC_ACT_UNSPEC hands it to the next filter on the
+ * hook (gtpu_decap_chain, ahead of an ingress encap at an anchor whose N3
+ * and N6 share one interface). A decapsulated packet always ends here. */
+static __always_inline int decap(struct __sk_buff* skb, const int pass)
 {
     void* data     = (void*)(long)skb->data;
     void* data_end = (void*)(long)skb->data_end;
 
     /* Outer Ethernet: non-IP frames belong to the kernel. */
     struct ethhdr* eth = data;
-    if ((void*)(eth + 1) > data_end) return TC_ACT_OK;
+    if ((void*)(eth + 1) > data_end) return pass;
 
     __u32 udp_off;
     __u8  src_family;
@@ -200,15 +267,15 @@ int gtpu_decap(struct __sk_buff* skb)
 
     if (eth->h_proto == bpf_htons(ETH_P_IP)) {
         struct iphdr* ip = (void*)(eth + 1);
-        if ((void*)(ip + 1) > data_end) return TC_ACT_OK;
+        if ((void*)(ip + 1) > data_end) return pass;
         /* IP options on the GTP-U transport are pathological — leave
          * them to the kernel/userspace path rather than fight the
          * verifier over a variable-length checksum loop. */
-        if (ip->version != 4 || ip->ihl != 5) return TC_ACT_OK;
-        if (ip->protocol != IPPROTO_UDP) return TC_ACT_OK;
+        if (ip->version != 4 || ip->ihl != 5) return pass;
+        if (ip->protocol != IPPROTO_UDP) return pass;
         /* Fragments: no UDP header in this frame; kernel reassembly
          * delivers them to the userspace socket instead. */
-        if (ip->frag_off & bpf_htons(0x3fff)) return TC_ACT_OK;
+        if (ip->frag_off & bpf_htons(0x3fff)) return pass;
         /* Header checksum must sum to 0xffff (checksum field included). */
         if (csum16(ip, 10, 0) != 0xffff) return TC_ACT_SHOT;
         src_family = AF_INET;
@@ -216,15 +283,15 @@ int gtpu_decap(struct __sk_buff* skb)
         udp_off = ETH_HLEN + sizeof *ip;
     } else if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
         struct ipv6hdr* ip6 = (void*)(eth + 1);
-        if ((void*)(ip6 + 1) > data_end) return TC_ACT_OK;
+        if ((void*)(ip6 + 1) > data_end) return pass;
         /* No extension header walk on the outer: transport-grade GTP-U
          * carries UDP directly; anything else goes to the stack. */
-        if (ip6->nexthdr != IPPROTO_UDP) return TC_ACT_OK;
+        if (ip6->nexthdr != IPPROTO_UDP) return pass;
         src_family = AF_INET6;
         __builtin_memcpy(src_addr, &ip6->saddr, 16);
         udp_off = ETH_HLEN + sizeof *ip6;
     } else {
-        return TC_ACT_OK;
+        return pass;
     }
 
     /* Read the fixed 8-byte outer UDP header at its family-dependent
@@ -235,8 +302,8 @@ int gtpu_decap(struct __sk_buff* skb)
      * datapath is meant to load with only CAP_BPF + CAP_NET_ADMIN, so it
      * reads variable-offset headers by offset, never by pointer math. */
     struct udphdr udp;
-    if (bpf_skb_load_bytes(skb, udp_off, &udp, sizeof udp)) return TC_ACT_OK;
-    if (udp.dest != bpf_htons(GTPU_PORT)) return TC_ACT_OK;
+    if (bpf_skb_load_bytes(skb, udp_off, &udp, sizeof udp)) return pass;
+    if (udp.dest != bpf_htons(GTPU_PORT)) return pass;
     const __be16 src_port = udp.source;
 
     /* From here on this is GTP-U traffic addressed to us: refuse to
@@ -252,9 +319,9 @@ int gtpu_decap(struct __sk_buff* skb)
     /* Mandatory GTP-U header, likewise read by offset (not data + off). */
     __u32           gtpu_off = udp_off + sizeof udp;
     struct gtpu_hdr g;
-    if (bpf_skb_load_bytes(skb, gtpu_off, &g, sizeof g)) return TC_ACT_OK;
+    if (bpf_skb_load_bytes(skb, gtpu_off, &g, sizeof g)) return pass;
     if ((g.flags & 0xf0) != GTPU_F_VERSION_PT) /* version 1, PT=GTP only */
-        return TC_ACT_OK;
+        return pass;
 
     __u32              teid = bpf_ntohl(g.teid);
     struct gtpu_stats* st   = stats_slot(teid);
@@ -263,10 +330,10 @@ int gtpu_decap(struct __sk_buff* skb)
         /* Handover state machine runs in userspace (§13.3). */
         emit_event(GTPU_EV_END_MARKER, teid, src_family, src_addr, src_port,
                    st);
-        return TC_ACT_OK;
+        return pass;
     }
     if (g.msg_type != GTPU_MT_GPDU)
-        return TC_ACT_OK; /* Echo/Error Indication → userspace socket */
+        return pass; /* Echo/Error Indication → userspace socket */
 
     /* Optional area + extension header chain (variable offsets: use
      * load_bytes, direct access would fight the verifier). */
@@ -275,8 +342,7 @@ int gtpu_decap(struct __sk_buff* skb)
         payload_off += GTPU_HDR_OPT;
         if (g.flags & GTPU_F_EXT) {
             __u8 next = 0;
-            if (bpf_skb_load_bytes(skb, gtpu_off + 11, &next, 1))
-                return TC_ACT_OK;
+            if (bpf_skb_load_bytes(skb, gtpu_off + 11, &next, 1)) return pass;
             /* Unrolled deliberately, not for speed. Left as a loop, the
              * verifier widens `hop` to an unbounded scalar on the last
              * iteration and keeps the back edge, so it explores the
@@ -294,13 +360,13 @@ int gtpu_decap(struct __sk_buff* skb)
             for (int hop = 0; hop < GTPU_EXT_MAX_HOPS && next; hop++) {
                 __u8 extlen = 0;
                 if (bpf_skb_load_bytes(skb, payload_off, &extlen, 1))
-                    return TC_ACT_OK;
-                if (!extlen) return TC_ACT_OK; /* malformed chain → stack */
+                    return pass;
+                if (!extlen) return pass; /* malformed chain → stack */
                 payload_off += (__u32)extlen * 4;
                 if (bpf_skb_load_bytes(skb, payload_off - 1, &next, 1))
-                    return TC_ACT_OK;
+                    return pass;
             }
-            if (next) return TC_ACT_OK; /* pathological chain (§13.3) */
+            if (next) return pass; /* pathological chain (§13.3) */
         }
     }
 
@@ -310,7 +376,7 @@ int gtpu_decap(struct __sk_buff* skb)
         /* Userspace answers with Error Indication (TS 29.281 §7.3.1). */
         emit_event(GTPU_EV_UNKNOWN_TEID, teid, src_family, src_addr, src_port,
                    st);
-        return TC_ACT_OK;
+        return pass;
     }
 
     /* Validate the inner packet before touching the skb. */
@@ -372,6 +438,7 @@ int gtpu_decap(struct __sk_buff* skb)
         st->rx_bytes += inner_len;
     }
 
+    if (tun->flags & GTPU_RXF_FIB) return rx_forward(skb, inner_family);
     if (tun->ifindex) return bpf_redirect(tun->ifindex, 0);
     return TC_ACT_OK; /* ifindex 0: deliver to the local stack */
 
@@ -379,6 +446,18 @@ malformed:
     if (st) st->err_malformed++;
     emit_event(GTPU_EV_MALFORMED, teid, src_family, src_addr, src_port, st);
     return TC_ACT_SHOT;
+}
+
+SEC("tc")
+int gtpu_decap(struct __sk_buff* skb)
+{
+    return decap(skb, TC_ACT_OK);
+}
+
+SEC("tc")
+int gtpu_decap_chain(struct __sk_buff* skb)
+{
+    return decap(skb, TC_ACT_UNSPEC);
 }
 
 /* =====================================================================
@@ -606,6 +685,7 @@ int gtpu_encap(struct __sk_buff* skb)
         tun = tx_classify(family, ue_addr, inner_saddr, proto, ue_port,
                           remote_port);
     if (!tun) return TC_ACT_OK; /* not tunnel traffic — pass through */
+    if (tun->flags & GTPU_TXF_DROP) return TC_ACT_SHOT; /* FAR: DROP/BUFF */
     if (frag_head) bpf_map_update_elem(&tx_frag_map, &fk, tun, BPF_ANY);
 
     struct gtpu_stats*  st  = stats_slot(tun->local_teid);

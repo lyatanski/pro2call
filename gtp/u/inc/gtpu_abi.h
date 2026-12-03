@@ -65,12 +65,27 @@ struct gtpu_hdr {
 
 /* ---- teid_rx_map: local TEID -> decap target (TC ingress) ---- */
 
+/* After decap, route the inner packet itself: bpf_fib_lookup on its
+ * destination (as a router would, from the ingress interface), rewrite the
+ * Ethernet header for the next hop, decrement the TTL / hop limit and
+ * redirect — the whole N3/S5-U -> N6/SGi hop of an anchor (PGW-U/UPF)
+ * without touching the IP stack. ifindex is ignored. A lookup that does not
+ * resolve (no neighbour entry yet, a local destination, a packet over the
+ * route MTU, TTL expiring, forwarding disabled) hands the packet to the
+ * stack instead, which completes the hop or answers with ICMP, so the
+ * first packets towards a new next hop also prime its neighbour entry. */
+#define GTPU_RXF_FIB 0x01
+
 struct gtpu_rx_tun {
     __u8 inner_family;   /* AF_INET / AF_INET6 expected inside the tunnel;
                           * AF_UNSPEC = either (a dual-stack bearer) */
     __u8 ebi;            /* EPS bearer id (dedicated bearers), observability */
     __u8 inner_addr[16]; /* expected inner dst (UE addr); all-zero = no check */
-    __u32 ifindex;       /* bpf_redirect target; 0 = pass to local stack */
+    __u8 flags;          /* GTPU_RXF_*; occupies what was tail padding, so
+                          * the layout (and GTPU_ABI_VERSION) is unchanged
+                          * and 0 keeps the old behaviour */
+    __u8  pad;
+    __u32 ifindex; /* bpf_redirect target; 0 = pass to local stack */
 };
 
 /* ---- teid_tx4/6_map (LPM, default bearer) and teid_tft_map
@@ -78,6 +93,11 @@ struct gtpu_rx_tun {
 
 #define GTPU_TXF_STATIC_MAC 0x01 /* skip bpf_fib_lookup, use *_mac below */
 #define GTPU_TXF_QFI        0x02 /* emit PDU Session Container ext with qfi */
+#define GTPU_TXF_DROP                                 \
+    0x04 /* classify, then discard: a PFCP FAR whose  \
+          * Apply Action is DROP or BUFF. Without the \
+          * entry the packet would miss and leave     \
+          * unencapsulated on the inner route */
 
 struct gtpu_tx_tun {
     __u8   outer_family;    /* AF_INET / AF_INET6 outer header */

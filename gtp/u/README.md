@@ -47,6 +47,37 @@ UE address while the decap check is left out. A destination-steered TFT
 (whose `inner_addr` is the filter's remote peer, not the UE) drops the
 same check for the same reason.
 
+## Anchor mode (PFCP UPF)
+
+At a UPF the two directions are provisioned by separate rules — the
+uplink PDR's local F-TEID and the downlink FAR's peer F-TEID, often in
+different PFCP messages — so the loader also writes each half on its own:
+`gtpu_rx_set/del` (decap entry), `gtpu_tx_set/del` (encap LPM entry) and
+`gtpu_tft_tx_set/del` (encap filter), each create-or-replace.
+
+`gtpu_ebpf_attach_anchor(n3, n6)` keeps both directions out of the IP
+stack: decap on N3 ingress, encap on N6 **ingress** (downlink is
+encapsulated as it arrives and redirected to N3). When N3 and N6 are one
+interface the decap goes first in its chaining form (`gtpu_decap_chain`),
+which returns `TC_ACT_UNSPEC` for anything it does not consume so the
+encap filter behind it sees it.
+
+Two flags complete the hop:
+
+- `GTPU_RXF_FIB` (`gtpu_rx_t.fib`): after decap, `bpf_fib_lookup` routes
+  the inner packet from the ingress interface, rewrites Ethernet,
+  decrements the TTL / hop limit and redirects. A lookup that does not
+  resolve (no neighbour yet, local destination, over the route MTU, TTL
+  expiring, forwarding disabled) hands the packet to the stack, which
+  finishes the hop and primes the neighbour entry for the next packets.
+  Needs IP forwarding enabled on the ingress interface.
+- `GTPU_TXF_DROP` (`gtpu_tunnel_t.drop`): the encap entry classifies and
+  discards — a FAR that drops or buffers — instead of the packet missing
+  and leaving unencapsulated.
+
+Both live in former padding: map layouts and `GTPU_ABI_VERSION` are
+unchanged, and 0 keeps the previous behaviour.
+
 ## Userspace
 
 `gtpu_ebpf.h` wraps loading (libbpf skeleton), attachment

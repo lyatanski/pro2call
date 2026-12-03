@@ -39,7 +39,8 @@ WORKDIR /src
 COPY . .
 RUN cmake -B out -G Ninja \
  && cmake --build out --target \
-    gtp_lua net_lua sip_lua sdp_lua sms_lua rtp_lua ipsec diam_lua json_lua
+    gtp_lua net_lua sip_lua sdp_lua sms_lua rtp_lua ipsec diam_lua json_lua \
+    upfd
 
 
 FROM alpine:edge
@@ -53,6 +54,9 @@ RUN apk add --no-cache lua5.1 libstdc++ libcrypto3 libbpf
 # resolves with no LUA_CPATH in the environment.
 COPY --from=build /src/out/bindings/lua/*.so /usr/lib/lua/5.1/
 COPY --from=build /src/bindings/examples/ /opt/
+# The eBPF UPF daemon (upf/): run it with `entrypoint: upfd`. Its BPF object
+# is embedded, so libbpf is all it needs at runtime.
+COPY --from=build /src/out/upf/upfd /usr/local/bin/
 
 WORKDIR /opt
 ENTRYPOINT ["lua"]

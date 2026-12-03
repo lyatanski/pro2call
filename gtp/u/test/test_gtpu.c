@@ -21,6 +21,7 @@ spec ("gtpu") {
         it ("keeps map value layouts stable across BPF and host") {
             check(sizeof(struct gtpu_rx_tun) == 24);
             check(offsetof(struct gtpu_rx_tun, inner_addr) == 2);
+            check(offsetof(struct gtpu_rx_tun, flags) == 18);
             check(offsetof(struct gtpu_rx_tun, ifindex) == 20);
 
             check(sizeof(struct gtpu_tx_tun) == 48);

@@ -14,6 +14,7 @@ subdirectory; the deeper per-module READMEs carry the usage detail.
 | [`net/`](net) | Transport layer — non-blocking UDP/TCP/SCTP sockets, epoll event loop with batched loop-driven output (`sendmmsg`), async DNS resolver, TLS/DTLS over OpenSSL. |
 | [`gtp/`](gtp) | GTP protocol family: GTPv1-C (`v1`), GTPv2-C (`v2`) and the GTP-U eBPF datapath (`u`). See [`gtp/README.md`](gtp/README.md). |
 | [`pfcp/`](pfcp) | PFCP codec (Sx / N4 / N4mb): header and IE layer over the shared TLV codec, plus a typed message layer generated from the spec. See [`pfcp/README.md`](pfcp/README.md). |
+| [`upf/`](upf) | Lightweight UPF / PGW-U (`upfd`): the user-plane side of PFCP over the GTP-U eBPF datapath — uplink decap and downlink encap both stay in the kernel. See [`upf/README.md`](upf/README.md). |
 | [`gen/`](gen) | Go packages shared by the code generators: [`gen/spec3gpp`](gen/spec3gpp) fetches a 3GPP spec's Word source and reads its captioned tables (used by `gtp/gen` and `pfcp/gen`). |
 | [`diam/`](diam) | Diameter base codec plus a generated dictionary for the 3GPP Cx / Gx / Rx / Ro / Rf interfaces, and the RFC 6733 session state machines. |
 | [`sip/`](sip) | SIP message codec — zero-copy parse, buffer-writing encode, enum-resolved methods and headers — plus the RFC 3261 transaction state machines. |
@@ -40,6 +41,10 @@ subdirectory; the deeper per-module READMEs carry the usage detail.
 
 ### pfcp
 - 3GPP TS 29.244 — PFCP, control/user plane interface (Sxa, Sxb, Sxc, N4, N4mb).
+
+### upf
+- 3GPP TS 29.244 — PFCP, user plane function side (association, session establishment / modification / deletion).
+- 3GPP TS 29.281 — GTP-U Echo.
 
 ### diam
 - RFC 6733 — Diameter base protocol.

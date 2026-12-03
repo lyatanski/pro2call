@@ -50,8 +50,11 @@ var (
 	// name: "TSC Management Information IE within PFCP Session
 	// Modification Request" -> "TSC Management Information".
 	contextRe = regexp.MustCompile(`(?i)\s+(?:IE\s+)?(?:within|in)\s+.*$`)
-	// multiRe is the spec's wording for a repeatable grammar row.
-	multiRe = regexp.MustCompile(`(?i)(?:several|two) IEs with(?:in)? the same IE type`)
+	// multiRe is the spec's wording for a repeatable grammar row: usually
+	// "Several IEs with(in) the same IE type may be present", but a few
+	// rows (Created PDR in the Session Establishment Response) say
+	// "There may be several instances of this IE" instead.
+	multiRe = regexp.MustCompile(`(?i)(?:several|two) IEs with(?:in)? the same IE type|several instances of this IE`)
 	// presRe is a grammar presence cell.
 	presRe = regexp.MustCompile(`^(?:M|C|O|CO)$`)
 )
