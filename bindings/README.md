@@ -814,9 +814,14 @@ All in Lua; run each with `LUA_CPATH=<build>/bindings/lua/?.so lua …`.
   MSISDN → IMPU → registered-contact chain is under test — `sip.Dialog` +
   `sip.Transaction` per leg, `sdp` for the offer and answer, real RTP on a
   sampled subset (`CALL_MEDIA`) through the rtpengine address the rewritten
-  SDP names — and **SMS over IMS** (`IMS_SMS`, TS 24.341) through
-  [`examples/ipsmgw.lua`](examples/ipsmgw.lua). Offered load is the
-  independent variable throughout (`CALL_CPS`, `SMS_MPS`, an unramped
+  SDP names — **SMS over IMS** (`IMS_SMS`, TS 24.341) through
+  [`examples/ipsmgw.lua`](examples/ipsmgw.lua), and **MSRP sessions**
+  (`IMS_MSRP`, TS 24.247 / RFC 4975): an INVITE with an `m=message`
+  stream, then a TCP connection on the default bearer to whatever path
+  the answer names, messages both ways (one chunked when `MSRP_SIZE` is
+  set) checked byte for byte and for their To-Path/From-Path. Offered
+  load is the independent variable throughout (`CALL_CPS`, `SMS_MPS`,
+  `MSRP_SPS`, an unramped
   registration burst), and the report is distributions rather than means:
   call setup decomposed per segment as p50/p95/p99/max, per-direction loss
   and jitter with a G.107 MOS *estimate* from packet statistics, the stage
@@ -835,7 +840,7 @@ All in Lua; run each with `LUA_CPATH=<build>/bindings/lua/?.so lua …`.
   REGISTER → 200 OK, and the `Expires: 0` release), `sipio` (the UE
   socket — send, drain, count, and the preloaded `Route` an originating
   request needs), `wire` (the shared `sip.Builder` and the header readers
-  the codec leaves as text), `reg_event` / `call_phase` / `sms_phase` (a
+  the codec leaves as text), `reg_event` / `call_phase` / `sms_phase` / `msrp_phase` (a
   phase each, with its own knobs, flow and report), `log` and `stats`.
   Each module's header explains what it does and why it does it that way,
   so the two entry scripts are left with what is actually particular to

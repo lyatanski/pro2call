@@ -189,6 +189,15 @@ struct Route {
 void route_add(const Route& r);
 void route_del(const Route& r);
 
+/* Cap the segments of one GSO packet the stack hands interface `name`
+ * (`ip link set <name> gso_max_segs <n>`). A TC egress hook that grows a
+ * packet sees a TCP GSO packet whole, before the kernel cuts it into
+ * segments, and a packet that no longer fits the link after the hook is
+ * dropped there; with n = 1 every TCP packet is one segment of at most
+ * the route's MSS. Applies to connections opened afterwards. Needs
+ * CAP_NET_ADMIN; throws net::Error. */
+void link_set_gso_max_segs(const std::string& name, uint32_t n);
+
 /* ---- UDP socket ---- */
 
 /* A datagram from UdpSocket::recv: data/host/port on success, or
@@ -325,7 +334,8 @@ class StreamConn
   private:
     explicit StreamConn(const net_sock& s) : s_(s), open_(true) {}
     friend class StreamListener;
-    friend StreamConn* stream_connect(const std::string&, uint16_t, int, int);
+    friend StreamConn* stream_connect(const std::string&, uint16_t, int, int,
+                                      const std::string&, uint16_t);
 
     net_sock s_;
     bool     open_ = false;
@@ -360,11 +370,17 @@ class StreamListener
     bool     open_ = false;
 };
 
-/* Dial a stream peer (TCP or SCTP). local address is ephemeral; timeout_ms
- * bounds the connect. Returns a connected StreamConn (caller-owned) or
- * throws Error on failure/timeout. */
+/* Dial a stream peer (TCP or SCTP). timeout_ms bounds the connect. The
+ * local end is ephemeral unless local_host is given: then the socket is
+ * bound to local_host:local_port first (port 0 = any), which is how a
+ * simulated UE connects from its own PDN address, and how an MSRP endpoint
+ * connects from the port its a=path names (RFC 4975 connection reuse).
+ * Returns a connected StreamConn (caller-owned) or throws Error on
+ * failure/timeout. */
 StreamConn* stream_connect(const std::string& host, uint16_t port,
-                           int proto = 0, int timeout_ms = 5000);
+                           int proto = 0, int timeout_ms = 5000,
+                           const std::string& local_host = "",
+                           uint16_t           local_port = 0);
 
 /* ---- IP address pool ---- */
 

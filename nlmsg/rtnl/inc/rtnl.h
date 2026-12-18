@@ -118,6 +118,11 @@ API_EXPORT int rtnl_route_msg(uint8_t* buf, size_t cap, uint32_t seq,
                               const rtnl_route* r);
 API_EXPORT int rtnl_route_del_msg(uint8_t* buf, size_t cap, uint32_t seq,
                                   const rtnl_route* r);
+/* RTM_NEWLINK on an existing interface setting IFLA_GSO_MAX_SEGS: the
+ * most segments one GSO packet the stack hands that device may carry.
+ * 1 makes TCP build every packet at most one MSS long. */
+API_EXPORT int rtnl_link_gso_msg(uint8_t* buf, size_t cap, uint32_t seq,
+                                 uint32_t ifindex, uint32_t max_segs);
 
 /* ---- Transactions (need CAP_NET_ADMIN) ------------------------------ */
 
@@ -142,6 +147,9 @@ API_EXPORT int rtnl_addr_del(rtnl_sock* s, const rtnl_addr* a);
  * remove a route. */
 API_EXPORT int rtnl_route_add(rtnl_sock* s, const rtnl_route* r);
 API_EXPORT int rtnl_route_del(rtnl_sock* s, const rtnl_route* r);
+
+API_EXPORT int rtnl_link_gso_max_segs(rtnl_sock* s, uint32_t ifindex,
+                                      uint32_t max_segs);
 
 #ifdef __cplusplus
 }

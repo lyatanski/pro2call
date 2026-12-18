@@ -1,5 +1,5 @@
-/* Interface address and route management over NETLINK_ROUTE. The message
- * layout is struct nlmsghdr + a struct ifaddrmsg or struct rtmsg +
+/* Interface address, route and link management over NETLINK_ROUTE. The
+ * message layout is struct nlmsghdr + a struct ifaddrmsg, rtmsg or ifinfomsg +
  * netlink attributes; the attribute run is built with the shared TLV
  * codec (task/inc/tlv.h) under its netlink profile, exactly as the
  * sibling xfrm module does, so this module carries no attribute
@@ -15,6 +15,7 @@
 
 #include <sys/socket.h>
 #include <linux/if_addr.h>
+#include <linux/if_link.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 
@@ -216,6 +217,24 @@ int rtnl_route_del_msg(uint8_t* buf, size_t cap, uint32_t seq,
                        r);
 }
 
+int rtnl_link_gso_msg(uint8_t* buf, size_t cap, uint32_t seq,
+                      uint32_t ifindex, uint32_t max_segs)
+{
+    if (ifindex == 0 || max_segs == 0) return RTNL_E_INVAL;
+
+    struct ifinfomsg ifi;
+    memset(&ifi, 0, sizeof ifi);
+    ifi.ifi_family = AF_UNSPEC;
+    ifi.ifi_index  = (int)ifindex;
+
+    tlv_wbuf_t w;
+    int base = msg_begin(buf, cap, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, seq,
+                         &ifi, sizeof ifi, &w);
+    if (base < 0) return base;
+    tlv_put(&w, &rtnl_nla, IFLA_GSO_MAX_SEGS, 0, &max_segs, sizeof max_segs);
+    return msg_end(buf, base, &w);
+}
+
 /* ---- transactions -------------------------------------------------- */
 
 int rtnl_open(rtnl_sock* s)
@@ -329,5 +348,14 @@ int rtnl_route_del(rtnl_sock* s, const rtnl_route* r)
     if (!s || s->fd < 0) return RTNL_E_INVAL;
     rtnl_buf  m;
     const int len = rtnl_route_del_msg(m.b, sizeof m.b, s->seq, r);
+    return run(s, &m, len);
+}
+
+int rtnl_link_gso_max_segs(rtnl_sock* s, uint32_t ifindex, uint32_t max_segs)
+{
+    if (!s || s->fd < 0) return RTNL_E_INVAL;
+    rtnl_buf  m;
+    const int len = rtnl_link_gso_msg(m.b, sizeof m.b, s->seq, ifindex,
+                                      max_segs);
     return run(s, &m, len);
 }

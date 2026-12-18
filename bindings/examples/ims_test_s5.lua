@@ -34,12 +34,14 @@
 --   ims/reg_event.lua  the RFC 3680 subscription phase, with its own report
 --   ims/call_phase.lua the call phase and its media, with its own report
 --   ims/sms_phase.lua  SMS over IMS (TS 24.341), with its own report
+--   ims/msrp_phase.lua session-mode messaging (TS 24.247): MSRP sessions,
+--                      with its own report
 --   ims/log.lua        banners, summary lines, the per-subscriber trace
 --   ims/stats.lua      distributions, stage tallies, the kernel's ESP counters
 --
--- A phase is switchable (IMS_REG_EVENT, IMS_CALL, IMS_SMS) and separately
+-- A phase is switchable (IMS_REG_EVENT, IMS_CALL, IMS_SMS, IMS_MSRP) and separately
 -- measured; offered load is the independent variable throughout (CALL_CPS,
--- SMS_MPS, REG_EVENT_RPS, an unramped registration burst), and every report is
+-- SMS_MPS, MSRP_SPS, REG_EVENT_RPS, an unramped registration burst), and every report is
 -- distributions rather than means, because a mean hides the knee.
 --
 -- Installing ESP SAs, the transparent UE socket, the PAA route and the media
@@ -67,6 +69,7 @@ local access     = require("ims.access")
 local reg_event  = require("ims.reg_event")
 local call_phase = require("ims.call_phase")
 local sms_phase  = require("ims.sms_phase")
+local msrp_phase = require("ims.msrp_phase")
 
 -- TS 24.341 §5.3.2.2: this UE does SMS over IP, so every REGISTER it sends says
 -- so on its Contact — not only when the SMS phase is enabled, because in a real
@@ -203,13 +206,18 @@ local function run()
     local regevp = reg_event.new(pctx)
     local callp  = call_phase.new(pctx)
     local smsp   = sms_phase.new(pctx)
+    local msrpp  = msrp_phase.new(pctx)
 
     -- The order a handset does them in (TS 24.229 §5.1.1.3, at the 200 OK), and
     -- the reason the subscription goes first: its NOTIFY is a terminating
     -- request, so if it does not arrive the MT INVITE that follows has the same
     -- problem and this phase has already named it.
+    -- The MSRP sessions go before the calls: both are charged INVITE
+    -- sessions, and a call mix that ends in kill and nocredit leaves every
+    -- caller without credit.
     local PHASES = {
         { on = reg_event.on,  p = regevp },
+        { on = msrp_phase.on, p = msrpp },
         { on = call_phase.on, p = callp },
         { on = sms_phase.on,  p = smsp },
     }
@@ -249,6 +257,12 @@ local function run()
             log.slog(sub, "<- SIP", m.request
                 and ("%s %s"):format(m.method_name, m.uri)
                 or  ("%d %s"):format(m.status, m.reason))
+        end
+        -- An MSRP session is a dialog of its own phase, known by its Call-ID
+        if msrpp.owns(m) then
+            if m.request then return msrpp.request(sub, m) end
+            local okm, csm = pcall(function() return m:cseq() end)
+            if not (okm and csm.method == sip.REGISTER) then return msrpp.response(sub, m) end
         end
         if m.request then
             -- A MESSAGE creates no dialog (RFC 3428 §4), so the SMS layer sorts
@@ -309,6 +323,7 @@ local function run()
     -- The media figures are read once the loop has stopped, so late media
     -- (rtpengine teardown lag) is in the counts.
     callp.collect()
+    msrpp.collect()
 
     -- Datapath counters, read now (see access.collect_dp) so acc.cleanup()
     -- below cannot invalidate what they are keyed on; acc.dp_report() prints
@@ -324,7 +339,7 @@ local function run()
     acc.cleanup()
     flow.close_sockets()
     if not rok then io.stderr:write("loop error: " .. log.why(rerr) .. "\n") end
-    return subs, stats, { regev = regevp, call = callp, sms = smsp }, acc
+    return subs, stats, { regev = regevp, call = callp, sms = smsp, msrp = msrpp }, acc
 end
 
 -- main
@@ -417,6 +432,7 @@ stats_.xfrm_report()
 -- Each phase reports itself, in the order it ran: validity first, then the
 -- per-hop latencies as distributions.
 phase.regev.report()
+phase.msrp.report()
 phase.call.report()
 phase.sms.report()
 
@@ -448,11 +464,12 @@ if stats.burst then
         :format(b.n, b.offer, b.total, b.n / math.max(b.total, 1) * 1000))
 end
 phase.sms.throughput()
+phase.msrp.throughput()
 
 -- A run passes when every subscriber registered, every subscription it opened
 -- was confirmed by a document describing that subscriber's own registration,
 -- every call it actually placed was answered, and every message it sent arrived
--- with its content intact. A phase that was switched off, or had no eligible
+-- with its content intact, over SIP MESSAGE or an MSRP session. A phase that was switched off, or had no eligible
 -- pair (IMS_SUBS=1), is not held against the run — but a message that arrived
 -- corrupted is, and so is a reg-info document that described the wrong state,
 -- because those are the failures those phases exist to catch.
@@ -461,5 +478,6 @@ phase.sms.throughput()
 -- that is what every subscriber has to reach instead; a registration that
 -- completed anyway means the knob did not take.
 local reached = cfg.abandon and abandoned or ok
-os.exit((reached == #subs and phase.regev.ok() and phase.call.ok() and phase.sms.ok())
+os.exit((reached == #subs and phase.regev.ok() and phase.call.ok() and phase.sms.ok()
+         and phase.msrp.ok())
         and 0 or 1)

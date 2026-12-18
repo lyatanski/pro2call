@@ -6,6 +6,7 @@
 #   sip,   sipxx,   swig/sip.i,   SIP stack
 #   sdp,   sdpxx,   swig/sdp.i,   SDP codec (offer/answer)
 #   sms,   smsxx,   swig/sms.i,   SMS codec (TPDU + RP layer)
+#   msrp,  msrpxx,  swig/msrp.i,  MSRP codec (session-mode messaging)
 #   diam,  diamxx,  swig/diam.i,  Diameter stack
 #   pfcp,  pfcpxx,  swig/pfcp.i,  PFCP codec (N4 / Sx)
 #   rtp,   rtpxx,   swig/rtp.i,   RTP/RTCP media session
@@ -34,7 +35,7 @@ include(UseSWIG)
 
 # Everything linked into an extension module must be PIC. Applied here so
 # the C libraries pay for it only when bindings build.
-foreach(dep task net gtp2 gtpu xfrm rtnl sip sdp sms json diam pfcp rtp)
+foreach(dep task net gtp2 gtpu xfrm rtnl sip sdp sms msrp json diam pfcp rtp)
     set_target_properties(${dep} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endforeach()
 
@@ -244,6 +245,41 @@ if(NOT MSVC)
     target_compile_options(sms_lua PRIVATE -w)   # generated wrapper code
 endif()
 
+# --- msrp (msrpxx facade)
+# The session-mode messaging codec (RFC 4975): sip/sdp set the session
+# up, this frames, builds and parses what then flows over the TCP
+# connection. Nothing but the C codec behind it — no loop, no socket;
+# scripts carry the bytes over net's stream connection.
+add_library(msrpxx STATIC cxx/src/msrp.cpp)
+target_include_directories(msrpxx PUBLIC cxx/inc)
+target_link_libraries(msrpxx PUBLIC msrp)
+set_target_properties(msrpxx PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+set_property(SOURCE swig/msrp.i PROPERTY CPLUSPLUS ON)
+set_property(SOURCE swig/msrp.i PROPERTY USE_TARGET_INCLUDE_DIRECTORIES ON)
+# The C codec header carries the enums and error codes the facade
+# mirrors, so a change there must re-run SWIG rather than leave the Lua
+# constant table stale.
+set_property(SOURCE swig/msrp.i PROPERTY DEPENDS
+    swig/common.i cxx/inc/msrpxx.hpp
+    ${CMAKE_SOURCE_DIR}/msrp/inc/msrp.h)
+# The CMake target is msrp_lua because `msrp` is the C library; the
+# loadable module is still msrp.so for `require("msrp")`.
+swig_add_library(msrp_lua
+    TYPE MODULE
+    LANGUAGE lua
+    OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/lua
+    SOURCES swig/msrp.i)
+set_target_properties(msrp_lua PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME msrp
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lua)
+target_include_directories(msrp_lua PRIVATE ${LUA_INCLUDE_DIR})
+target_link_libraries(msrp_lua PRIVATE msrpxx ${LUA_LIBRARIES})
+if(NOT MSVC)
+    target_compile_options(msrp_lua PRIVATE -w)   # generated wrapper code
+endif()
+
 # --- json (jsonxx facade)
 # The text-payload codec: 5G SBI bodies, JSON Patch pointers, and the
 # configuration/results the scripts themselves read and write. Nothing but
@@ -404,7 +440,7 @@ endif()
 
 # SWIG wrapper code is generated; keep clang-tidy (ENABLE_CLANG_TIDY)
 # off those targets. The facade libraries above stay covered.
-foreach(mod gtp_lua ipsec sip_lua sdp_lua sms_lua json_lua diam_lua pfcp_lua rtp_lua net_lua)
+foreach(mod gtp_lua ipsec sip_lua sdp_lua sms_lua msrp_lua json_lua diam_lua pfcp_lua rtp_lua net_lua)
     set_target_properties(${mod} PROPERTIES C_CLANG_TIDY "" CXX_CLANG_TIDY "")
 endforeach()
 
@@ -501,5 +537,22 @@ if(BUILD_TESTING AND Lua_FOUND AND LUA_INTERPRETER)
              COMMAND ${LUA_INTERPRETER}
                      ${CMAKE_CURRENT_SOURCE_DIR}/test/test_sms_coexist.lua)
     set_tests_properties(bindings_lua_sms_coexist PROPERTIES
+        ENVIRONMENT "LUA_CPATH=${CMAKE_CURRENT_BINARY_DIR}/lua/?.so")
+
+    add_test(NAME bindings_lua_msrp
+             COMMAND ${LUA_INTERPRETER}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/test/test_msrp_bindings.lua)
+    set_tests_properties(bindings_lua_msrp PROPERTIES
+        ENVIRONMENT "LUA_CPATH=${CMAKE_CURRENT_BINARY_DIR}/lua/?.so")
+
+    # msrp beside every other module in ONE interpreter. Its Header, Uri
+    # and Builder share their names with sip's (Builder with four more),
+    # which swig/msrp.i renames around; this loads all eleven modules and
+    # checks that each one's objects still dispatch into its own methods,
+    # so the next type any facade adds cannot collide silently.
+    add_test(NAME bindings_lua_msrp_coexist
+             COMMAND ${LUA_INTERPRETER}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/test/test_msrp_coexist.lua)
+    set_tests_properties(bindings_lua_msrp_coexist PROPERTIES
         ENVIRONMENT "LUA_CPATH=${CMAKE_CURRENT_BINARY_DIR}/lua/?.so")
 endif()

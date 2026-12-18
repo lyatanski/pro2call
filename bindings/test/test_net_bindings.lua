@@ -263,6 +263,17 @@ do
     check(closed, "peer close is reported as closed")
     srv:close()
 
+    -- a dial from a chosen source: the peer sees that address and port
+    local probe = net.StreamListener("127.0.0.1", 0, net.PROTO_TCP)
+    local src = probe:local_port()     -- a port known free a moment ago
+    probe:close()
+    local bound = net.stream_connect("127.0.0.1", lst:local_port(), net.PROTO_TCP,
+                                     1000, "127.0.0.1", src)
+    local acc = lst:accept(200)
+    check(acc ~= nil and acc:peer_port() == src, "stream_connect binds the local port")
+    bound:close()
+    if acc then acc:close() end
+
     check(raises(function() net.StreamListener("not-an-ip", 0) end),
         "bad listen address raises")
     check(raises(function() net.stream_connect("127.0.0.1", 1, net.PROTO_TCP, 200) end),

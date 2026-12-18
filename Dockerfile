@@ -39,8 +39,8 @@ WORKDIR /src
 COPY . .
 RUN cmake -B out -G Ninja \
  && cmake --build out --target \
-    gtp_lua net_lua sip_lua sdp_lua sms_lua rtp_lua ipsec diam_lua json_lua \
-    pfcp_lua
+    gtp_lua net_lua sip_lua sdp_lua sms_lua msrp_lua rtp_lua ipsec diam_lua \
+    json_lua pfcp_lua
 
 
 FROM alpine:edge

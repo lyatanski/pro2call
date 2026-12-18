@@ -53,6 +53,9 @@
 --   A.media.program(sub, addr, port)  the media-TFT hook ims/call_phase.lua calls
 --                         returns a handle for the filters it installed
 --   A.media.release(sub, h)  ... and takes them out again, once the call is over
+--   A.media.program_tcp(sub, addr, label)  one TCP filter toward addr, any port
+--                         either way, on the default bearer: ims/msrp_phase.lua's
+--                         MSRP connection; released with A.media.release
 --   A.report_rx(sub, what) a downlink reply came back down this bearer's decap
 --                          entry — regflow's on_response hook
 --   A.attach_burst()      fire every subscriber's Create Session Request
@@ -338,6 +341,19 @@ function M.new(o)
                 log.line("GTP-U datapath", aok
                     and ("attached (gtpu=%s inner=%s)"):format(gi ~= 0 and M.gtpu_ifname or "-", M.inner_ifname)
                     or  ("attach failed: " .. log.why(aerr)))
+                -- The TCP half of the uplink size budget below: a TCP
+                -- sender hands the device GSO packets of several segments,
+                -- which reach the TC hook whole and, encapsulated, no longer
+                -- fit the link ("no neighbour" drops, then one retransmitted
+                -- segment per RTO). The route MTU cannot prevent that; one
+                -- segment per GSO packet does. Signalling rides ESP, which
+                -- segments first, so this is for the UE's plain TCP (MSRP).
+                if aok and ii ~= 0 then
+                    local gok, gerr = pcall(net.link_set_gso_max_segs, M.inner_ifname, 1)
+                    if not gok then
+                        log.line("GSO", ("not capped on %s: %s"):format(M.inner_ifname, log.why(gerr)))
+                    end
+                end
             else
                 log.line("GTP-U datapath", "loaded (set GTPU_IFACE/GTPU_INNER_IFACE to attach TC)")
             end
@@ -517,6 +533,23 @@ function M.new(o)
             end
         end)
         if sub.media_tft == h then sub.media_tft = nil end
+    end
+
+    -- A TCP connection toward addr (an MSRP relay) on the default bearer: no
+    -- port on either side, since the end that connects does so from any port
+    -- (RFC 6135), and the Rx flows of TCP media name no ports either. Which
+    -- is also why it is not the dedicated bearer: a PCRF puts TCP-based chat
+    -- on QCI 8/9 or the default bearer, not on the voice bearer.
+    local function program_tcp_tft(sub, addr, label)
+        if not (up and addr and sub.def_bearer) then return end
+        local h = { kind = "default", tuples = {
+            { proto = cfg.IPPROTO_TCP, addr = addr, port = 0, label = label or "TCP",
+              bearer = sub.def_bearer, follows_media = false },
+        } }
+        apply_media_tfts(sub, "add", nil, h)
+        log.slog(sub, (label or "TCP") .. " on bearer", ("default (EBI %d, TEID %#x) -> %s tcp")
+            :format(sub.def_bearer.ebi or 0, sub.def_bearer.local_teid or 0, addr))
+        return h
     end
 
     -- The Create Bearer Request and the SDP answer race. If the bearer is known
@@ -864,7 +897,8 @@ function M.new(o)
 
     local A = {}
     A.subs = subs
-    A.media = { program = program_media_tfts, release = release_media_tfts }
+    A.media = { program = program_media_tfts, release = release_media_tfts,
+                program_tcp = program_tcp_tft }
     A.report_rx = report_rx
 
     -- ---- the attach burst ----

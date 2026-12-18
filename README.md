@@ -1,7 +1,7 @@
 # mobile-core protocol toolkit
 
 Zero-copy C codecs and a eBPF datapath for the mobile-core
-signalling and media protocols (GTP, Diameter, SIP, SDP, RTP, SMS, IPsec),
+signalling and media protocols (GTP, Diameter, SIP, SDP, MSRP, RTP, SMS, IPsec),
 an epoll transport layer to run them, code generators for the spec-driven
 layers, and Python/Lua bindings. Each module builds standalone as a CMake
 subdirectory; the deeper per-module READMEs carry the usage detail.
@@ -19,6 +19,7 @@ subdirectory; the deeper per-module READMEs carry the usage detail.
 | [`sip/`](sip) | SIP message codec — zero-copy parse, buffer-writing encode, enum-resolved methods and headers — plus the RFC 3261 transaction state machines. |
 | [`sdp/`](sdp) | SDP session-description codec — zero-copy single-pass parse, enum-resolved attributes. |
 | [`sms/`](sms) | SMS codec for SMS over IMS: TS 23.040 TPDUs, the TS 24.011 relay layer, and the TS 23.038 alphabets and data coding schemes. See [`sms/README.md`](sms/README.md). |
+| [`msrp/`](msrp) | MSRP codec for session-mode messaging — zero-copy stream framing (first frame of a buffer, or "need more bytes"), enum-resolved methods and headers, URI/path/Byte-Range/Status parsers, buffer-writing encode. |
 | [`json/`](json) | JSON codec — zero-copy parse into a caller-owned node pool, JSON Pointer lookup, and a writer that owns the punctuation. The text payload layer: 5G SBI bodies, and the configuration and results the tools themselves read and write. |
 | [`rtp/`](rtp) | RTP/RTCP codec with the RFC 3550 receiver-side source tracker (sequence validation, loss, jitter). |
 | [`nlmsg/`](netlink) | Kernel configuration over netlink: IPsec SA/policy management (`xfrm`, NETLINK_XFRM), interface address add/del and route install/remove including the per-route MTU (`rtnl`, RTNETLINK `RTM_*ADDR` / `RTM_*ROUTE`). |
@@ -73,6 +74,16 @@ subdirectory; the deeper per-module READMEs carry the usage detail.
   `application/vnd.3gpp.sms` body, and the MO/MT procedures over SIP MESSAGE.
 - 3GPP TS 23.204 — architecture for SMS over generic IP (the IP-SM-GW).
 
+### msrp
+- RFC 4975 — MSRP: the frame format (SEND/REPORT, responses, chunking with
+  the `+`/`$`/`#` end-line flags), MSRP URIs, Byte-Range, Status and the
+  success/failure report headers.
+- RFC 4976 — relay extensions: the AUTH method and the Use-Path,
+  WWW-Authenticate, Authorization, Authentication-Info and
+  Expires/Min-Expires/Max-Expires headers.
+- RFC 3862 — CPIM message format, the usual SEND payload (carried as an
+  opaque body here).
+
 ### json
 - RFC 8259 — JSON: the interchange format (strict: no trailing commas,
   comments, unquoted names, NaN or Infinity).
@@ -93,7 +104,7 @@ subdirectory; the deeper per-module READMEs carry the usage detail.
 
 ### bindings
 - Follows the specs of whichever module is wrapped (GTP, SIP, SDP, SMS,
-  Diameter, RTP, IPsec).
+  MSRP, Diameter, RTP, IPsec).
 
 ## Build
 

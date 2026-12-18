@@ -273,6 +273,19 @@ void addr_del(const std::string& name, const std::string& addr,
     rtnl_addr_op("addr_del", name, addr, prefixlen, false);
 }
 
+void link_set_gso_max_segs(const std::string& name, uint32_t n)
+{
+    uint32_t idx = name.empty() ? 0 : if_nametoindex(name.c_str());
+    if (idx == 0) throw Error("link_set_gso_max_segs: no such interface");
+
+    rtnl_sock s;
+    rtnl_begin(s);
+    int rc = rtnl_link_gso_max_segs(&s, idx, n);
+    int nl = s.nl_errno;
+    rtnl_close(&s);
+    if (rc != RTNL_OK) rtnl_fail("link_set_gso_max_segs", rc, nl);
+}
+
 /* The dev is optional here, unlike an address: a route through a gateway
  * needs no output interface, since the gateway's own route names one. */
 static void rtnl_route_op(const char* doing, const Route& r, bool add)
@@ -577,13 +590,20 @@ int StreamListener::fd() const
 }
 
 StreamConn* stream_connect(const std::string& host, uint16_t port, int proto,
-                           int timeout_ms)
+                           int timeout_ms, const std::string& local_host,
+                           uint16_t local_port)
 {
-    net_addr peer = addr_of(host, port);
+    net_addr        peer = addr_of(host, port);
+    net_addr        local;
+    const net_addr* lp = nullptr;
+    if (!local_host.empty()) {
+        local = addr_of(local_host, local_port);
+        lp    = &local;
+    }
     net_sock s;
     int      rc = proto == IPPROTO_SCTP
-                      ? net_sctp_conn(&s, nullptr, &peer, timeout_ms)
-                      : net_tcp_conn(&s, nullptr, &peer, timeout_ms);
+                      ? net_sctp_conn(&s, lp, &peer, timeout_ms)
+                      : net_tcp_conn(&s, lp, &peer, timeout_ms);
     if (rc != NET_OK) {
         /* Nothing but NET_OK yields a StreamConn, so nothing but NET_OK may
          * keep a descriptor. NET_ERR/NET_TIMEOUT closed theirs already; the

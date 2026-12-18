@@ -8,6 +8,7 @@
 
 #include <net/if.h>
 #include <linux/if_addr.h>
+#include <linux/if_link.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 
@@ -377,6 +378,39 @@ spec ("rtnl") {
         }
     }
 
+    context ("link GSO cap (RTM_NEWLINK)") {
+        it ("sets IFLA_GSO_MAX_SEGS on an existing interface") {
+            buf_t m;
+            int   len = rtnl_link_gso_msg(m.b, sizeof m.b, 9, 4, 1);
+            check(len > 0);
+            check(m.h.nlmsg_type == RTM_NEWLINK);
+            check(m.h.nlmsg_seq == 9);
+            /* changes a link, never creates or replaces one */
+            check((m.h.nlmsg_flags & (NLM_F_CREATE | NLM_F_REPLACE)) == 0);
+
+            struct ifinfomsg ifi;
+            memcpy(&ifi, m.b + NLMSG_HDRLEN, sizeof ifi);
+            check(ifi.ifi_index == 4);
+            check(ifi.ifi_change == 0);
+
+            uint32_t       alen = 0;
+            const uint8_t* v =
+                find_attr(m.b, sizeof(struct ifinfomsg), IFLA_GSO_MAX_SEGS,
+                          &alen);
+            check(v != NULL);
+            check(alen == 4);
+            uint32_t segs = 0;
+            if (v) memcpy(&segs, v, sizeof segs);
+            check(segs == 1);
+        }
+
+        it ("rejects interface 0 and a cap of 0") {
+            buf_t m;
+            check(rtnl_link_gso_msg(m.b, sizeof m.b, 1, 0, 1) == RTNL_E_INVAL);
+            check(rtnl_link_gso_msg(m.b, sizeof m.b, 1, 4, 0) == RTNL_E_INVAL);
+        }
+    }
+
     context ("live kernel transaction") {
         /* Opening the socket needs no privilege, but adding an address
          * needs CAP_NET_ADMIN — gate on the capability and skip otherwise
@@ -419,6 +453,15 @@ spec ("rtnl") {
             check(rtnl_route_del(&s, &r) == RTNL_OK);
             /* Gone: a second delete is ESRCH, not silence. */
             check(rtnl_route_del(&s, &r) == RTNL_E_ACK);
+        }
+
+        it ("caps and restores lo's GSO segments", privileged ? 1 : 0) {
+            uint32_t lo = if_nametoindex("lo");
+            check(lo != 0);
+            /* Set and restore lo's default (65535); a kernel that does not
+             * know the attribute answers EINVAL, which fails here. */
+            check(rtnl_link_gso_max_segs(&s, lo, 1) == RTNL_OK);
+            check(rtnl_link_gso_max_segs(&s, lo, 65535) == RTNL_OK);
         }
 
         if (opened == RTNL_OK) rtnl_close(&s);
