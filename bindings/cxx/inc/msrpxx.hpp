@@ -194,9 +194,9 @@ std::string status_phrase(int status);
 
 /* Random identifiers from the alphabet every ident production accepts
  * (A-Z a-z 0-9): a 12-character transaction id and a 16-character
- * session id, seeded once from std::random_device. Unpredictable enough
- * that a body never contains the end-line by accident, which is what
- * RFC 4975 §7.1 asks of the tid. */
+ * session id, drawn from the kernel CSPRNG (getrandom). That is ~71 and
+ * ~95 random bits, above the 64 RFC 4975 §7.1 asks of a tid and the 80
+ * §14.1 asks of a session-id. Throws Error if getrandom() fails. */
 std::string new_tid();
 std::string new_session_id();
 

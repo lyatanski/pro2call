@@ -11,13 +11,16 @@
 --   MT --SEND x MSRP_MESSAGES--> ... --> MO, the same way back
 --   MO --BYE-->
 --
--- What the UE connects to is whatever the SDP it got says: with the P-CSCF's
--- MSRP relay (proxy.cfg, MSRP) that is the relay, on both sides, and the frames
--- carry the relay's paths, which is what this phase checks hop by hop: every
--- frame that arrives must be addressed to this end's own path (To-Path) and
--- come from the path the SDP named (From-Path). Without a relay it is the
--- other UE, and both ends sit in this process, so the connection never leaves
--- the host: the phase then proves the endpoints and nothing of the network.
+-- What the UE connects to is whatever the SDP it got says: with an MSRP
+-- relay in the network (an IMS-AGW's) that is the relay, on both sides, and
+-- the frames carry the relay's paths. Every request that arrives must be
+-- addressed to this end's own path: one To-Path URI, equal to its a=path by
+-- the URI comparison rules, or it is answered 481 and dropped (RFC 4975 6.1,
+-- 7.3). From-Path is not checked: RFC 4975 has no such rule, and an
+-- application-aware IMS-AGW rewrites only To-Path and leaves From-Path as
+-- the far UE wrote it (TS 23.334 5.19.5). Without a relay it is the other
+-- UE, and both ends sit in this process, so the connection never leaves the
+-- host: the phase then proves the endpoints and nothing of the network.
 --
 -- Connection roles (RFC 6135): the offer says actpass. An answer of passive
 -- (or none, RFC 4975 5.4) has the MO connect, from its own path's port so that
@@ -26,6 +29,10 @@
 -- offer leaves it no choice (a=setup:passive). The relay offers active to the
 -- MT and answers passive to the MO, so through it both ways are exercised: the
 -- UE's connection out over the uplink, the network's in over the downlink.
+-- Whichever end is active sends a SEND as soon as it has connected, a
+-- bodiless one if it has nothing to say yet, and the passive end sends
+-- nothing until that SEND has bound the connection to the session
+-- (RFC 4975 5.4, RFC 6135 4.2.2).
 --
 -- The connection rides the default bearer with one TCP filter toward the far
 -- end's address and no ports (see access.lua, program_tcp), which is also how
@@ -33,11 +40,14 @@
 -- port in its SDP.
 --
 -- Bodies are message/cpim (RFC 3862) wrapping text/plain, as an IMS messaging
--- client sends them (MSRP_CPIM=0 sends bare text/plain). With MSRP_SIZE set,
--- each direction also sends one message of that many bytes, in chunks of
--- MSRP_CHUNK (RFC 4975 7.1 has endpoints split large messages so that
--- shorter ones can be interleaved): the relay has to carry every chunk with
--- its Byte-Range, and the receiver has to put them back together.
+-- client sends them (MSRP_CPIM=0 sends bare text/plain), but only what the
+-- far end's a=accept-types (and accept-wrapped-types) allow: CPIM falls back
+-- to bare text/plain, and a peer that takes neither fails the session
+-- (RFC 4975 8.6). With MSRP_SIZE set, each direction also sends one message
+-- of that many bytes, in chunks of MSRP_CHUNK: the relay has to carry every
+-- chunk with its Byte-Range, and the receiver has to put them back together.
+-- A chunk over 2048 octets goes out with range-end "*" (RFC 4975 7.1.1,
+-- TS 24.247 9.3.1.1), and a message is cut to the far end's a=max-size.
 --
 -- Measured, as distributions:
 --   session setup     INVITE -> 200 OK at the MO
@@ -129,6 +139,8 @@ function M.new(ctx)
             sub = sub, role = role, port = port, sid = sid,
             path = ("msrp://%s/%s;tcp"):format(wire.hostport(sub.ue_addr, port), sid),
             peer = nil,         -- the far end's path list, as its SDP gave it
+            cpim = nil,         -- whether the far end takes message/cpim
+            max_size = nil,     -- the far end's a=max-size, nil if none
             conn = nil, fd = nil, lst = nil, buf = "",
             txn = {},           -- tid -> { t, mid }
             inbox = {},         -- Message-ID -> { parts, got, total }
@@ -151,7 +163,7 @@ function M.new(ctx)
         else
             text = ("msrp %d of %s, session %d"):format(n, from.sub.imsi, s.n)
         end
-        if not M.cpim then return text, "text/plain", text end
+        if not from.cpim then return text, "text/plain", text end
         local to = (from == s.mo) and s.mt or s.mo
         local body = ("From: <%s>\r\nTo: <%s>\r\nDateTime: %s\r\n\r\n" ..
                       "Content-Type: text/plain;charset=UTF-8\r\n\r\n%s")
@@ -248,7 +260,41 @@ function M.new(ctx)
         if path == "" then return nil, "m=message without a=path" end
         local setup = m:attr_name("setup")
         if setup == "" then setup = d:attr_name("setup") end
-        return { path = path, setup = setup, addr = m.addr }
+        return { path = path, setup = setup, addr = m.addr,
+                 accept = m:attr_name("accept-types"),
+                 wrapped = m:attr_name("accept-wrapped-types"),
+                 max_size = tonumber(m:attr_name("max-size")) }
+    end
+
+    -- Whether a format-list (RFC 4975 8.6) admits a media type: "*",
+    -- "type/*" or the type itself, parameters ignored.
+    local function lists(list, t)
+        for entry in (list or ""):gmatch("%S+") do
+            entry = entry:lower():gsub(";.*", "")
+            if entry == "*" or entry == t
+               or (entry:sub(-2) == "/*" and t:sub(1, #entry - 1) == entry:sub(1, -2)) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- What this end may send, from the far end's m=message: CPIM if it is
+    -- wanted and the peer takes message/cpim with text/plain inside, else
+    -- bare text/plain, else nothing — an endpoint "MUST NOT send content of
+    -- a type not signaled by the peer" (RFC 4975 8.6). Returns false when
+    -- the peer takes neither.
+    local function adopt(e, o)
+        e.peer, e.max_size = o.path, o.max_size
+        if M.cpim and lists(o.accept, "message/cpim")
+           and (lists(o.wrapped, "text/plain") or lists(o.accept, "text/plain")) then
+            e.cpim = true
+        elseif lists(o.accept, "text/plain") then
+            e.cpim = false
+        else
+            return false
+        end
+        return true
     end
 
     local function make_session(n, mo, mt)
@@ -307,6 +353,19 @@ function M.new(ctx)
     -- Send one message, chunked when it is larger than MSRP_CHUNK.
     local function send_message(s, e, n, size)
         local body, ctype, text = body_of(s, e, n, size)
+        -- The whole message has to fit the far end's a=max-size (RFC 4975
+        -- 8.6, TS 24.247 9.3.1.1): the large one is cut to fit, anything
+        -- else that does not is a failure.
+        local over = e.max_size and #body - e.max_size or 0
+        if over > 0 then
+            if not (size and size > over) then
+                return fail(s, ("message %d is %d byte(s), over the far end's a=max-size %d")
+                    :format(n, #body, e.max_size))
+            end
+            size = size - over
+            body, ctype, text = body_of(s, e, n, size)
+            st.clamped = (st.clamped or 0) + 1
+        end
         local mid = msrp.new_tid()
         local far = (e == s.mo) and s.mt or s.mo
         far.expect = far.expect or {}
@@ -320,7 +379,9 @@ function M.new(ctx)
                 :header(msrp.H_TO_PATH, e.peer)
                 :header(msrp.H_FROM_PATH, e.path)
                 :header(msrp.H_MESSAGE_ID, mid)
-                :header(msrp.H_BYTE_RANGE, ("%d-%d/%d"):format(off + 1, off + #piece, total))
+                -- range-end "*": a chunk over 2048 octets is interruptible
+                :header(msrp.H_BYTE_RANGE, ("%d-%s/%d"):format(off + 1,
+                    #piece > 2048 and "*" or tostring(off + #piece), total))
                 :header(msrp.H_CONTENT_TYPE, ctype)
                 :done(last and "$" or "+", piece)
             e.txn[tid] = { t = now(), mid = mid }
@@ -335,6 +396,22 @@ function M.new(ctx)
             log.slog(e.sub, "-> MSRP SEND", ("%d byte(s) in %d chunk(s), Message-ID %s")
                 :format(total, math.max(1, math.ceil(total / M.chunk)), mid))
         end
+    end
+
+    -- The bodiless SEND an active end with nothing to say yet opens with: it
+    -- binds the connection to the session at the passive end (RFC 4975 5.4,
+    -- RFC 6135 4.2.2). No body, so no Content-Type, and a 1-0/0 Byte-Range.
+    local function send_bind(s, e)
+        local tid = msrp.new_tid()
+        local w = mb:request(tid, msrp.SEND)
+            :header(msrp.H_TO_PATH, e.peer)
+            :header(msrp.H_FROM_PATH, e.path)
+            :header(msrp.H_MESSAGE_ID, msrp.new_tid())
+            :header(msrp.H_BYTE_RANGE, "1-0/0")
+            :done("$")
+        e.txn[tid] = { t = now(), bind = true }
+        local ok, why = send_frame(e, w)
+        if not ok then return fail(s, "binding SEND failed: " .. why) end
     end
 
     local function send_all(s, e)
@@ -373,26 +450,59 @@ function M.new(ctx)
         end
     end
 
-    -- A frame for this end. Every one has to be addressed to this end's path
-    -- and come from the path the far end's SDP named: through a relay that is
-    -- the relay's, which is what proves the relay rewrote both.
+    local connected -- the connection is up at one end; below
+
+    -- MSRP URI equality, RFC 4975 6.1: scheme, host and transport without
+    -- regard to case, port exactly, session-id case-sensitive, userinfo
+    -- ignored.
+    local function same_uri(a, b)
+        if a == b then return true end
+        local oka, ua = pcall(msrp.parse_uri, a or "")
+        local okb, ub = pcall(msrp.parse_uri, b or "")
+        return oka and okb
+            and ua.scheme:lower() == ub.scheme:lower()
+            and ua.host:lower() == ub.host:lower()
+            and ua.port == ub.port
+            and ua.session_id == ub.session_id
+            and ua.transport:lower() == ub.transport:lower()
+    end
+
+    -- A response to request f, on the connection it came in on (RFC 4975
+    -- 7.2): To-Path the leftmost From-Path URI, the previous hop. None at
+    -- all under Failure-Report: no, and no 200 under partial (7.1.4).
+    local function respond(e, f, status)
+        local fr = f:header("Failure-Report"):lower()
+        if fr == "no" or (fr == "partial" and status == 200) then return end
+        local w = mb:response(f.tid, status)
+            :header(msrp.H_TO_PATH, msrp.path_uris(f:from_path())[1] or "")
+            :header(msrp.H_FROM_PATH, e.path)
+            :done("$")
+        send_frame(e, w)
+    end
+
+    local function misaddressed(e, f)
+        st.misaddressed = st.misaddressed + 1
+        log.slog(e.sub, "MSRP", ("misaddressed %s: To-Path <%s>, expected <%s>")
+            :format(f.is_request and f.method_name or tostring(f.status), f:to_path(), e.path))
+    end
+
+    -- A frame for this end. It has to be addressed to this end's path: one
+    -- To-Path URI that matches it (RFC 4975 7.3). Through a relay that is
+    -- what proves the relay rewrote To-Path.
     local function on_frame(s, e, f)
-        local to, from = f:to_path(), f:from_path()
-        local want_from = msrp.path_uris(e.peer)
-        if msrp.path_uris(to)[1] ~= e.path or msrp.path_uris(from)[1] ~= want_from[#want_from] then
-            st.misaddressed = st.misaddressed + 1
-            log.slog(e.sub, "MSRP", ("misaddressed %s: To-Path <%s> From-Path <%s>, expected <%s> <%s>")
-                :format(f.is_request and f.method_name or tostring(f.status), to, from,
-                        e.path, want_from[#want_from] or "?"))
-        end
+        local to = msrp.path_uris(f:to_path())
+        local ours = #to == 1 and same_uri(to[1], e.path)
         if not f.is_request then
+            if not ours then misaddressed(e, f) end
             local tx = e.txn[f.tid]
             if not tx then return end
             e.txn[f.tid] = nil
             if f.status ~= 200 then
                 stats_.bump(st.refused, f.status)
-                return fail(s, ("MSRP %d %s to a SEND"):format(f.status, f.comment))
+                return fail(s, ("MSRP %d %s to a %sSEND"):format(f.status, f.comment,
+                    tx.bind and "binding " or ""))
             end
+            if tx.bind then return end
             st.kpi.rtt[#st.kpi.rtt + 1] = now() - tx.t
             -- One message is acknowledged when its last chunk is; that is the
             -- only transaction still open for it.
@@ -404,17 +514,29 @@ function M.new(ctx)
             end
             return progress(s)
         end
-        if f.method ~= msrp.SEND then
-            -- REPORT and the rest: nothing asked for them (Success-Report: no)
+        -- Not this session's: 481 and ignore it (RFC 4975 7.3). A REPORT
+        -- never gets a response (7.1.2), not even that one.
+        if not ours then
+            misaddressed(e, f)
+            if f.method ~= msrp.REPORT then respond(e, f, 481) end
             return
         end
+        -- REPORT: nothing asked for one (Success-Report: no)
+        if f.method == msrp.REPORT then return end
+        -- An unknown method MUST get 501 (RFC 4975 12)
+        if f.method ~= msrp.SEND then return respond(e, f, 501) end
         -- A 200 OK for every SEND (Failure-Report defaults to yes, RFC 4975
-        -- 7.1.2): its To-Path the request's From-Path, its From-Path our own
-        local ok = mb:response(f.tid, 200)
-            :header(msrp.H_TO_PATH, from)
-            :header(msrp.H_FROM_PATH, e.path)
-            :done("$")
-        send_frame(e, ok)
+        -- 7.1.1)
+        respond(e, f, 200)
+        -- The first SEND on a connection this end accepted binds it to the
+        -- session; only then may this end send (RFC 4975 5.4).
+        if e.await_bind then
+            e.await_bind = nil
+            connected(s, e)
+            if s.done then return end
+        end
+        -- Bodiless: the binding SEND, or a keep-alive. Nothing to deliver.
+        if #f.body == 0 and f:content_type() == "" then return end
         local mid = f:message_id()
         local box = e.inbox[mid] or { parts = {}, got = 0 }
         e.inbox[mid] = box
@@ -490,9 +612,9 @@ function M.new(ctx)
         loop:add_fd(e.fd, net.NET_RD, function() read_conn(s, e) end)
     end
 
-    -- The connection is up at one end. The MO sends once it is; the MT, once
-    -- the network's connection has been accepted, waits for the first SEND.
-    local function connected(s, e)
+    -- The MO's connection is up: dialled by it, or accepted and bound by the
+    -- far end's first SEND. Its messages go out now.
+    function connected(s, e)
         if s.connected_at then return end
         s.connected_at = now()
         st.connected = st.connected + 1
@@ -527,7 +649,14 @@ function M.new(ctx)
                 log.slog(e.sub, "MSRP", ("accepted %s"):format(wire.hostport(conn:peer_host(), conn:peer_port())))
             end
             attach(s, e, conn)
-            if e == s.mo then connected(s, e) end
+            -- Passive: nothing goes out before the active end's first SEND
+            -- has bound the connection (RFC 4975 5.4)
+            if e == s.mo then
+                e.await_bind = true
+                sarm(s, M.t_ms, function()
+                    fail(s, "the answerer connected but sent no SEND to bind the connection")
+                end)
+            end
         end)
         return true
     end
@@ -573,7 +702,9 @@ function M.new(ctx)
         s.stage = "sdp"
         local a, why = stream_of(m.body)
         if not a then return fail(s, "answer: " .. why) end
-        s.mo.peer = a.path
+        if not adopt(s.mo, a) then
+            return fail(s, ("answer: a=accept-types <%s> takes none of what the MO sends"):format(a.accept))
+        end
         steer(s.mo)
         s.stage = "connect"
         if a.setup == "active" then
@@ -602,7 +733,12 @@ function M.new(ctx)
                 reason = "Not Acceptable Here", to_tag = s.to_tag }), "488 Not Acceptable Here")
             return fail(s, "offer: " .. why)
         end
-        e.peer = o.path
+        -- Nothing in the offer this end could send: 488 (RFC 4975 8.6)
+        if not adopt(e, o) then
+            io_.send(sub, "mt", wire.response(sub, m, { status = 488,
+                reason = "Not Acceptable Here", to_tag = s.to_tag }), "488 Not Acceptable Here")
+            return fail(s, ("offer: a=accept-types <%s> takes none of what the MT sends"):format(o.accept))
+        end
         steer(e)
         -- passive unless the offer leaves no choice (RFC 6135)
         local setup = (o.setup == "passive") and "active" or "passive"
@@ -644,6 +780,8 @@ function M.new(ctx)
                 stats_.bump(st.roles, "MT active")
                 local ok, err = dial(s, s.mt)
                 if not ok then return fail(s, "MT connect: " .. err) end
+                -- Active, nothing to send yet: bind with an empty SEND
+                send_bind(s, s.mt)
             elseif s.mt.setup == "passive" then
                 stats_.bump(st.roles, "MT passive")
             end
@@ -722,6 +860,10 @@ function M.new(ctx)
                     M.size > 0 and (" + %d bytes in %d-byte chunks"):format(M.size, M.chunk) or "",
                     M.sps > 0 and (" at %.1f/s"):format(M.sps) or " in one burst"))
         log.line("content", M.cpim and "message/cpim (text/plain)" or "text/plain")
+        if M.size > 0 and M.chunk < 2048 then
+            log.line("chunking", ("MSRP_CHUNK %d: RFC 4975 7.1.1 says SHOULD NOT cut chunks below 2048 octets")
+                :format(M.chunk))
+        end
         pending = #list
         -- Every step is bounded by MSRP_T_MS; the phase as a whole by the sum
         -- of its steps, plus the arrival spread.
@@ -763,8 +905,11 @@ function M.new(ctx)
                 :format(st.mismatch))
         end
         if st.misaddressed > 0 then
-            log.line("MISADDRESSED FRAMES", ("%d — To-Path/From-Path not the SDP's paths")
+            log.line("MISADDRESSED FRAMES", ("%d — To-Path not this end's a=path (481)")
                 :format(st.misaddressed))
+        end
+        if (st.clamped or 0) > 0 then
+            log.line("cut to a=max-size", ("%d — the large message, to fit the far end"):format(st.clamped))
         end
         if (st.extra_conns or 0) > 0 then
             log.line("extra connections", ("%d — a second connection for a session"):format(st.extra_conns))

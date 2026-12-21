@@ -1,7 +1,8 @@
 #include "msrpxx.hpp"
 
+#include <cerrno>
 #include <cstring>
-#include <random>
+#include <sys/random.h>
 
 /* msrpxx facade implementation. The C layer parses zero-copy into
  * slices; everything a script sees is copied out of them right here,
@@ -221,17 +222,40 @@ std::string status_phrase(int status)
 
 /* ---- identifiers ---- */
 
+/* Ids come straight from the kernel CSPRNG. RFC 4975 wants at least 64
+ * random bits in a transaction id (§7.1) and 80 in a session-id (§14.1),
+ * the latter being the only secret in an MSRP URI. A PRNG seeded once
+ * from a 32-bit random_device draw has at most 2^32 sequences and gives
+ * its state away in its output, so it meets neither. getrandom() is read
+ * in blocks, one syscall per few dozen ids. */
+static unsigned char rand_byte()
+{
+    static thread_local unsigned char pool[256];
+    static thread_local size_t        left = 0;
+    while (left == 0) {
+        ssize_t got = getrandom(pool, sizeof pool, 0);
+        if (got > 0)
+            left = (size_t)got;
+        else if (got < 0 && errno != EINTR)
+            throw Error(std::string("getrandom: ") + std::strerror(errno));
+    }
+    return pool[--left];
+}
+
 static std::string rand_ident(size_t n)
 {
     static const char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    /* One engine per process, seeded once: random_device may be a
-     * syscall per call, and the scripts are single-threaded. */
-    static std::mt19937_64                rng{ std::random_device{}() };
-    std::uniform_int_distribution<size_t> pick(0, sizeof alphabet - 2);
-    std::string                           out(n, '\0');
-    for (char& c : out)
-        c = alphabet[pick(rng)];
+    const unsigned span  = sizeof alphabet - 1; /* 62 */
+    const unsigned limit = 256 - 256 % span;    /* 248: no modulo bias */
+    std::string    out(n, '\0');
+    for (char& c : out) {
+        unsigned b;
+        do
+            b = rand_byte();
+        while (b >= limit);
+        c = alphabet[b % span];
+    }
     return out;
 }
 
